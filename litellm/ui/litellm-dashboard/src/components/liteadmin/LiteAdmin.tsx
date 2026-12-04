@@ -94,7 +94,9 @@ function useLiteAdminSession() {
   };
   return {
     session,
-    key: JSON.stringify([auth.userId, session.token, session.accessToken, session.managementBaseUrl, access]),
+    // Keyed on the session key, not the token: a renewal changes the token's expiry only, and must
+    // not remount the conversation.
+    key: JSON.stringify([auth.userId, session.accessToken, session.managementBaseUrl, access]),
   };
 }
 

@@ -8,7 +8,7 @@ import i18n from "@/i18n/i18n";
 import { extractProxyErrorMessage } from "@/lib/http/client";
 import { toast } from "@/lib/toast";
 import { getCookie } from "@/utils/cookieUtils";
-import { checkTokenValidity } from "@/utils/jwtUtils";
+import { checkTokenValidity, decodeToken } from "@/utils/jwtUtils";
 import { runLiteAdmin } from "./agent";
 import type { ActionResult, AriaAccess, LiteAdminAction } from "./operations";
 import type { UsageChart } from "./usageChart";
@@ -119,10 +119,16 @@ export function useLiteAdmin(session: LiteAdminSession) {
     });
     setEntries((current) => [...current, { kind: "message", id: message.id, message }]);
     setPhase("thinking");
-    const sameSession = () =>
-      getCookie("token") === session.token &&
-      checkTokenValidity(session.token) &&
-      getProxyBaseUrl() === session.managementBaseUrl;
+    // A renewal reissues the token with a later expiry for the same session key, so the session is
+    // the same as long as the stored token is valid and still carries that key.
+    const sameSession = () => {
+      const storedToken = getCookie("token");
+      return (
+        checkTokenValidity(storedToken) &&
+        decodeToken(storedToken)?.key === session.accessToken &&
+        getProxyBaseUrl() === session.managementBaseUrl
+      );
+    };
     const assertCurrent = () => {
       turn.controller.signal.throwIfAborted();
       if (active.current !== turn || !sameSession()) throw new DOMException("Session changed", "AbortError");

@@ -75,6 +75,8 @@ Open WebUI와 다른 점: 갱신해도 세션 키가 바뀌지 않으므로 한 
 
 타이머는 `DashboardHeader.tsx`와 `navbar.tsx` 두 헤더에 마운트한다. 한 페이지는 둘 중 하나만 그린다.
 
+갱신은 화면을 새로 고치지 않는다. sessionStorage의 토큰만 바꾸고, 세션 키가 그대로라 데이터를 다시 불러오는 곳도 없다. 업스트림의 Aria 에이전트(`liteadmin/LiteAdmin.tsx`, `useLiteAdmin.ts`)만 세션을 토큰 문자열로 식별해서 갱신 때 대화가 초기화됐는데, 세션 키로 식별하도록 바꿨다. 새 코드가 세션을 토큰 문자열 전체로 비교하면 같은 문제가 다시 생긴다: `grep -rn 'getCookie("token") ===' litellm/ui/litellm-dashboard/src`
+
 ### 2.4 단일 세션
 
 `login_utils.py::end_other_ui_sessions`가 세션 키 발급 직전에 그 사용자의 기존 세션 키를 전부 폐기한다 (업스트림 `revoke_ui_session_keys` 재사용). 호출 지점은 세 곳: `_sign_in`의 관리자 분기, DB 사용자 분기, `ui_sso.py`의 SSO 키 발급 직전.
@@ -215,6 +217,7 @@ docker build -f litellm/deploy/docker/Dockerfile -t ax/litellm:1.112.1-fix1 .
 | 파일 로그 | `/var/log/litellm/litellm.log`에 KST 타임스탬프, 마스터 키 문자열 없음 |
 | 브라우저: 저장 위치 | 로그인 후 sessionStorage에 토큰, `document.cookie`에 토큰 없음 |
 | 브라우저: 자동 갱신 | 절반 전에는 클릭·키 입력에도 호출 없음. 절반 뒤 `mousemove`만으로는 호출 없음. 스크롤 한 번에 `/session/refresh` 1회, 카운트다운 01:23 → 02:58 |
+| 브라우저: 갱신 시 화면 | 문서 재로드 없음, 표의 DOM 노드 유지, 요청은 `/session/refresh` 1건. Aria 입력창과 입력 중인 글 유지 |
 | 브라우저: 만료 임박 | 58초 남았을 때 모달, Extend 클릭 후 닫히고 178초로 복귀 |
 | 브라우저: 다른 곳 로그인 | 다음 페이지 이동에서 로그인 페이지로 이동, 사유 안내 표시 |
 | 브라우저: 무활동 만료 | 178초 뒤 로그인 페이지, 토큰 삭제 |

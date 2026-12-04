@@ -667,6 +667,28 @@ describe("Aria Agent in the gateway", () => {
     }
   });
 
+  it("keeps the conversation and the draft when the session token is renewed", async () => {
+    const requests = gateway([answer("First answer."), answer("Second answer.")]);
+    const view = renderWidget();
+    await openWidget();
+    act(() => send("First question"));
+    await screen.findByText("First answer.");
+    fireEvent.change(screen.getByPlaceholderText("Ask Aria…"), { target: { value: "Half-typed follow-up" } });
+    const tokenBeforeRenewal = sessionStorage.getItem("token");
+
+    // What a renewal stores: the same user and session key in a token with a later expiry.
+    session();
+    view.refresh();
+
+    expect(sessionStorage.getItem("token")).not.toBe(tokenBeforeRenewal);
+    expect(screen.getByText("First answer.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Ask Aria…")).toHaveValue("Half-typed follow-up");
+    act(() => send("Second question"));
+    await screen.findByText("Second answer.");
+    const completion = requests.filter((request) => request.url.endsWith("/chat/completions")).at(-1);
+    expect(completion?.body.messages).toContainEqual({ role: "user", content: "First question" });
+  });
+
   it("discards admin state and preserves scoped page access when enterprise access is lost", async () => {
     const requests = gateway([answer("Your usage remains available.")]);
     const view = renderWidget();
