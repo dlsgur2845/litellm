@@ -4,6 +4,7 @@ import base64
 import dataclasses
 import json
 import logging
+import logging.handlers
 import re
 import sys
 import time
@@ -20,10 +21,10 @@ from litellm._logging import (
     _MAX_SCRUBBED_ACCESS_ARG,
     _PLAIN_LOG_FORMAT,
     ALL_LOGGERS,
+    RUST_FIELDS_RECORD_ATTR,
     AccessLogPathFilter,
     AccessLogRedactionFilter,
     CorrelationContextFilter,
-    RUST_FIELDS_RECORD_ATTR,
     CorrelationPlainFormatter,
     DiagnosticProcessingFilter,
     JsonFormatter,
@@ -35,22 +36,23 @@ from litellm._logging import (
     _parse_env_flag,
     _plain_log_format,
     _stdout_truncation_marker,
+    build_log_file_handler,
+    format_base64_size,
     print_startup_message,
     print_startup_warning,
-    turn_on_json,
-    format_base64_size,
     session_id_var,
     set_session_id,
     set_trace_id,
     trace_id_var,
+    turn_on_json,
     verbose_logger,
     verbose_proxy_logger,
     verbose_router_logger,
 )
 from litellm.constants import LITELLM_TRUNCATED_PAYLOAD_FIELD
-from litellm.proxy.common_utils.banner import LITELLM_BANNER
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils import secret_redaction
+from litellm.proxy.common_utils.banner import LITELLM_BANNER
 from litellm.types.utils import StandardLoggingPayload
 
 
@@ -2181,3 +2183,134 @@ def test_print_startup_message_blank_spacer_emits_no_json_record(
     print_startup_message("\n\033[0m\n")
 
     assert capfd.readouterr() == ("", "")
+
+
+# ---------------------------------------------------------------------------
+# LITELLM_LOG_FILE: rotating file log with timestamps in a fixed timezone
+# ---------------------------------------------------------------------------
+
+# 2026-01-01T00:00:00Z, which is 09:00 the same day in Seoul and 19:00 the day before in New York.
+_NEW_YEAR_UTC: Final = 1767225600.0
+
+
+def _file_log_record(message: str = "file logging works") -> logging.LogRecord:
+    record: Final = logging.LogRecord(
+        name="LiteLLM Proxy",
+        level=logging.INFO,
+        pathname="proxy_server.py",
+        lineno=42,
+        msg=message,
+        args=(),
+        exc_info=None,
+    )
+    record.created = _NEW_YEAR_UTC
+    return record
+
+
+def _written_by(handler: logging.Handler, log_file: Path, message: str = "file logging works") -> str:
+    """What reaches the file when a logger carrying only this handler logs one INFO record."""
+    logger: Final = logging.Logger("LiteLLM Proxy")
+    logger.addHandler(handler)
+    logger.handle(_file_log_record(message))
+    handler.close()
+    return log_file.read_text(encoding="utf-8")
+
+
+def test_no_log_file_handler_without_litellm_log_file() -> None:
+    assert build_log_file_handler({}, level=logging.INFO, as_json=False) is None
+    assert build_log_file_handler({"LITELLM_LOG_FILE": ""}, level=logging.INFO, as_json=False) is None
+
+
+@pytest.mark.parametrize(
+    "configured, expected_timestamp",
+    [
+        ({}, "2026-01-01 09:00:00"),
+        ({"LITELLM_LOG_TIMEZONE": "America/New_York"}, "2025-12-31 19:00:00"),
+        ({"LITELLM_LOG_TIMEZONE": "UTC"}, "2026-01-01 00:00:00"),
+        ({"LITELLM_LOG_TIMEZONE": "Not/AZone"}, "2026-01-01 09:00:00"),
+    ],
+)
+def test_log_file_lines_are_stamped_in_the_configured_timezone_and_seoul_by_default(
+    tmp_path: Path, configured: dict[str, str], expected_timestamp: str
+) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler(
+        {"LITELLM_LOG_FILE": str(log_file), **configured}, level=logging.INFO, as_json=False
+    )
+    assert handler is not None
+
+    assert _written_by(handler, log_file) == (
+        f"{expected_timestamp} - LiteLLM Proxy:INFO: proxy_server.py:42 - file logging works\n"
+    )
+
+
+def test_log_file_is_json_when_json_logs_are_on(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler({"LITELLM_LOG_FILE": str(log_file)}, level=logging.INFO, as_json=True)
+    assert handler is not None
+
+    written: Final = json.loads(_written_by(handler, log_file))
+
+    assert written["message"] == "file logging works"
+    assert written["level"] == "INFO"
+    assert written["timestamp"] == "2026-01-01T09:00:00+09:00"
+
+
+def test_log_file_handler_creates_missing_parent_directories(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "var" / "log" / "litellm" / "litellm.log"
+
+    handler: Final = build_log_file_handler({"LITELLM_LOG_FILE": str(log_file)}, level=logging.INFO, as_json=False)
+    assert handler is not None
+
+    assert "file logging works" in _written_by(handler, log_file)
+
+
+def test_log_file_handler_drops_records_below_its_level(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler({"LITELLM_LOG_FILE": str(log_file)}, level=logging.WARNING, as_json=False)
+    assert handler is not None
+
+    assert _written_by(handler, log_file) == ""
+
+
+def test_log_file_never_stores_a_secret_in_the_clear(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler({"LITELLM_LOG_FILE": str(log_file)}, level=logging.INFO, as_json=False)
+    assert handler is not None
+    secret: Final = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+
+    written: Final = _written_by(handler, log_file, f"calling upstream with api_key={secret}")
+
+    assert "calling upstream with" in written
+    assert secret not in written
+
+
+@pytest.mark.parametrize(
+    "configured, rotation_days, kept_files",
+    [
+        ({}, 1, 14),
+        ({"LITELLM_LOG_ROTATION_DAYS": "7", "LITELLM_LOG_RETENTION_DAYS": "30"}, 7, 30),
+    ],
+)
+def test_log_file_rolls_over_at_midnight_and_keeps_the_configured_number_of_files(
+    tmp_path: Path, configured: dict[str, str], rotation_days: int, kept_files: int
+) -> None:
+    handler: Final = build_log_file_handler(
+        {"LITELLM_LOG_FILE": str(tmp_path / "litellm.log"), **configured}, level=logging.INFO, as_json=False
+    )
+    assert isinstance(handler, logging.handlers.TimedRotatingFileHandler)
+    try:
+        assert handler.when == "MIDNIGHT"
+        assert handler.interval == rotation_days * 24 * 60 * 60
+        assert handler.backupCount == kept_files
+    finally:
+        handler.close()
+
+
+def test_a_rotation_setting_that_is_not_a_number_is_reported_instead_of_guessed(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        build_log_file_handler(
+            {"LITELLM_LOG_FILE": str(tmp_path / "litellm.log"), "LITELLM_LOG_ROTATION_DAYS": "daily"},
+            level=logging.INFO,
+            as_json=False,
+        )

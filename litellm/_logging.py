@@ -9,11 +9,14 @@ import os
 import re
 import sys
 from collections.abc import Iterator, Mapping
-from datetime import datetime
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from logging import Formatter
+from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 from types import FrameType, MappingProxyType
 from typing import Final, Protocol, TextIO
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import TypeAdapter
 from typing_extensions import ReadOnly, TypedDict
@@ -1043,6 +1046,90 @@ verbose_router_logger.addFilter(_diagnostic_filter)
 verbose_proxy_logger.addFilter(_diagnostic_filter)
 verbose_proxy_stdout_logger.addFilter(_diagnostic_filter)
 verbose_logger.addFilter(_diagnostic_filter)
+
+
+DEFAULT_LOG_FILE_TIMEZONE: Final = "Asia/Seoul"
+# Stands in for the default when the host has no tz database at all.
+_KST: Final = timezone(timedelta(hours=9), "KST")
+DEFAULT_LOG_FILE_ROTATION_DAYS: Final = 1
+DEFAULT_LOG_FILE_RETENTION_DAYS: Final = 14
+_LOG_FILE_DATE_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
+
+
+def _zone(name: str) -> tzinfo | None:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _log_file_timezone(name: str) -> tzinfo:
+    return _zone(name) or _zone(DEFAULT_LOG_FILE_TIMEZONE) or _KST
+
+
+class ZonedJsonFormatter(JsonFormatter):
+    """JsonFormatter whose timestamps are in one fixed timezone instead of the process's local time."""
+
+    def __init__(self, tz: tzinfo):
+        super().__init__()
+        self._tz: Final = tz
+
+    def formatTime(self, record, datefmt=None):
+        return datetime.fromtimestamp(record.created, tz=self._tz).isoformat()
+
+
+class ZonedPlainFormatter(CorrelationPlainFormatter):
+    """The plain, uncolored log line with its timestamp in one fixed timezone."""
+
+    def __init__(self, tz: tzinfo):
+        super().__init__(_PLAIN_LOG_FORMAT, datefmt=_LOG_FILE_DATE_FORMAT)
+        self._tz: Final = tz
+
+    def formatTime(self, record, datefmt=None):
+        return datetime.fromtimestamp(record.created, tz=self._tz).strftime(datefmt or _LOG_FILE_DATE_FORMAT)
+
+
+def build_log_file_handler(environ: Mapping[str, str], *, level: int, as_json: bool) -> logging.Handler | None:
+    """The handler that also writes every log line to ``LITELLM_LOG_FILE``, or None when it is unset.
+
+    The file rolls over at midnight every ``LITELLM_LOG_ROTATION_DAYS`` (default 1) and keeps
+    ``LITELLM_LOG_RETENTION_DAYS`` (default 14) old files. Timestamps are written in
+    ``LITELLM_LOG_TIMEZONE`` (default Asia/Seoul, also used when the name is unknown). Each worker
+    process opens the file itself, so run one worker per log file.
+    """
+    log_file: Final = environ.get("LITELLM_LOG_FILE")
+    if not log_file:
+        return None
+    Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+    file_handler: Final = TimedRotatingFileHandler(
+        filename=log_file,
+        when="midnight",
+        interval=int(environ.get("LITELLM_LOG_ROTATION_DAYS", DEFAULT_LOG_FILE_ROTATION_DAYS)),
+        backupCount=int(environ.get("LITELLM_LOG_RETENTION_DAYS", DEFAULT_LOG_FILE_RETENTION_DAYS)),
+        encoding="utf-8",
+        atTime=time(0, 0, 0),
+    )
+    tz: Final = _log_file_timezone(environ.get("LITELLM_LOG_TIMEZONE", DEFAULT_LOG_FILE_TIMEZONE))
+    file_handler.setLevel(level)
+    file_handler.setFormatter(ZonedJsonFormatter(tz) if as_json else ZonedPlainFormatter(tz))
+    file_handler.addFilter(_secret_filter)
+    file_handler.addFilter(_correlation_filter)
+    return file_handler
+
+
+def _attach_log_file_handler() -> None:
+    try:
+        file_handler: Final = build_log_file_handler(os.environ, level=numeric_level, as_json=json_logs)
+    except (OSError, ValueError) as e:
+        logging.warning("File logging is off, LITELLM_LOG_FILE could not be set up: %s", e)
+        return
+    if file_handler is None:
+        return
+    for file_logged in (verbose_logger, verbose_router_logger, verbose_proxy_logger, logging.getLogger()):
+        file_logged.addHandler(file_handler)
+
+
+_attach_log_file_handler()
 
 
 def print_startup_message(message: str) -> None:
