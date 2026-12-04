@@ -17,7 +17,7 @@
 # beyond local evaluation, pin the image to a specific release tag.
 services:
   litellm:
-    image: docker.litellm.ai/berriai/litellm:main-stable
+    image: ax/litellm:1.112.1-fix1
     build:
       context: ../../..
       dockerfile: litellm/deploy/docker/Dockerfile
@@ -36,6 +36,12 @@ services:
       LITELLM_MIGRATION_DIR: /tmp/litellm-migrations
       DATABASE_URL: postgresql://llmproxy:dbpassword9090@db:5432/litellm
       STORE_MODEL_IN_DB: "True"
+      LITELLM_LOG: "INFO"
+      TZ: "Asia/Seoul"
+      LITELLM_LOG_FILE: /var/log/litellm/litellm.log
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - litellm_logs:/var/log/litellm
     env_file:
       - path: ${LITELLM_ENV_FILE:-../../../.env}
         required: false
@@ -91,5 +97,6 @@ services:
 
 volumes:
   prometheus_data:
+  litellm_logs:
   postgres_data:
     name: litellm_postgres_data

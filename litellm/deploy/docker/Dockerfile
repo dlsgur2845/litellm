@@ -32,7 +32,12 @@ RUN curl -fsSL -o pgbouncer.tar.gz "https://www.pgbouncer.org/downloads/files/${
 # instead of once per target arch under QEMU.
 FROM --platform=$BUILDPLATFORM $UI_BUILD_IMAGE AS ui-builder
 
+# next build type-checks the whole dashboard in one process and needs more than Node's default
+# ~2 GB heap; without this it dies with "JavaScript heap out of memory" on an 8 GB Docker VM.
+ARG UI_BUILD_NODE_OPTIONS=--max-old-space-size=4096
+
 ENV NEXT_TELEMETRY_DISABLED=1 \
+    NODE_OPTIONS=${UI_BUILD_NODE_OPTIONS} \
     npm_config_fund=false \
     npm_config_audit=false
 
@@ -196,10 +201,13 @@ COPY --from=builder /var/lib/litellm /var/lib/litellm
 COPY litellm/ui/nginx.conf /etc/nginx/nginx.conf
 COPY litellm/ui/docker-entrypoint.d/40-litellm-runtime-config.sh /app/ui/docker-entrypoint.d/40-litellm-runtime-config.sh
 
+# This fork runs as a dedicated account, appusr (UID/GID 1000), instead of upstream's anonymous
+# 65532, and owns /var/log/litellm so LITELLM_LOG_FILE can point there (mount a volume on it).
 RUN find /app/.venv -depth -type d -path "*/tornado/test" -exec rm -rf {} + && \
-    mkdir -p /app/.cache /var/run/litellm && \
-    chown -R 65532:0 /app /var/lib/litellm /var/run/litellm && \
-    chmod -R g=u,g+w /app/.cache /var/lib/litellm /var/run/litellm && \
+    addgroup -g 1000 appgrp && adduser -u 1000 -G appgrp -D appusr && \
+    mkdir -p /app/.cache /var/run/litellm /var/log/litellm && \
+    chown -R appusr:0 /app /var/lib/litellm /var/run/litellm /var/log/litellm && \
+    chmod -R g=u,g+w /app/.cache /var/lib/litellm /var/run/litellm /var/log/litellm && \
     PRISMA_PATH="$(python -c 'import os, prisma; print(os.path.dirname(prisma.__file__))')" && \
     PROXY_EXTRAS_PATH="$(python -c 'import os, litellm_proxy_extras; print(os.path.dirname(litellm_proxy_extras.__file__))')" && \
     chmod -R g=u,g+w "$PRISMA_PATH" "$PROXY_EXTRAS_PATH" && \
@@ -211,7 +219,7 @@ RUN find /app/.venv -depth -type d -path "*/tornado/test" -exec rm -rf {} + && \
     python -c "from litellm.rust_bridge import _native" && \
     python -c "import gateway.launch, litellm.runtime.backend.main"
 
-USER 65532:65532
+USER appusr:appgrp
 
 RUN nginx -t
 
