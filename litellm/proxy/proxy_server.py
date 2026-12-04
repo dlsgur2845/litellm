@@ -20130,8 +20130,8 @@ async def login(request: Request):
     # _is_same_origin_return_path (strictly relative path) so it can never be an open redirect, and the
     # one-shot cookie is cleared after use.
     from litellm.proxy.management_endpoints.ui_sso import (
+        login_code_redirect,
         read_return_to_cookie,
-        set_session_token_cookie,
         sso_return_to_redirect,
     )
 
@@ -20163,9 +20163,9 @@ async def login(request: Request):
         if resumed is not None:
             return resumed
 
-    # Create redirect response with cookie
-    redirect_response: Final = RedirectResponse(url=litellm_dashboard_ui, status_code=303)
-    set_session_token_cookie(redirect_response, request, jwt_token)
+    redirect_response: Final = await login_code_redirect(
+        litellm_dashboard_ui, jwt_token, redis_usage_cache, sso_flow_cache
+    )
     if "litellm_cp_return_to" in request.cookies:
         redirect_response.delete_cookie(key="litellm_cp_return_to")
     return redirect_response
@@ -20344,14 +20344,8 @@ async def login_v3_exchange(request: Request):
     from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
 
     try:
-        if not general_settings.get("control_plane_url"):
-            raise ProxyException(
-                message="/v3/login/exchange is only available on workers with control_plane_url configured",
-                type=ProxyErrorTypes.not_found_error,
-                param="control_plane_url",
-                code=status.HTTP_404_NOT_FOUND,
-            )
-
+        # Not limited to control-plane workers in this fork: with no token cookie, every
+        # redirect-based sign-in (SSO, the HTML login form) lands here to redeem its code.
         body: Final = _LOGIN_EXCHANGE_REQUEST_BODY.validate_python(await request.json())
         code: Final = body.get("code")
         if not code:
@@ -20667,7 +20661,15 @@ async def claim_onboarding_link(data: InvitationClaim, request: Request):
             detail={"error": "Invalid onboarding session for invitation link."},
         )
 
-    validate_password_policy(data.password, general_settings)
+    invited_user: Final[_UserTableRow | None] = await UserRepository(prisma_client).table.find_unique(
+        where={"user_id": invite_obj.user_id}
+    )
+    validate_password_policy(
+        data.password,
+        general_settings,
+        user_id=invite_obj.user_id,
+        user_email=invited_user.user_email if invited_user is not None else None,
+    )
     await validate_password_not_breached(data.password, general_settings)
     hashed_pw: Final = await run_off_loop_if_fips(hash_password, data.password)
     current_time = litellm.utils.get_utc_datetime()

@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlparse
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -101,29 +103,33 @@ def test_fallback_login_invalid_method_405(client):
 # ---------------------------------------------------------------------------
 
 
-def test_login_form_success_redirects_with_token_cookie(client, monkeypatch):
-    """Pin: POST /login with valid form returns a 303 redirect to /ui and
-    sets the 'token' cookie."""
+def test_login_form_success_redirects_with_a_login_code_and_no_token_cookie(client, monkeypatch):
+    """Pin: POST /login with a valid form returns a 303 redirect to the login page carrying a
+    single-use code, and sets no 'token' cookie. The code redeems to the session token once."""
+    from litellm.proxy import proxy_server as ps
+
     _install_login_mocks(monkeypatch)
+    monkeypatch.setattr(ps, "redis_usage_cache", None)
     response = client.post(
         "/login",
         data={"username": "admin", "password": "password"},
         follow_redirects=False,
     )
-    location = response.headers.get("location", "")
-    set_cookie = response.headers.get("set-cookie", "")
+    location = urlparse(response.headers.get("location", ""))
+    code = parse_qs(location.query).get("code", [""])[0]
     shape = {
         "status": response.status_code,
-        "location_has_ui": "/ui" in location,
-        "location_has_login_success": "login=success" in location,
-        "has_token_cookie": "token=" in set_cookie,
+        "location_path": location.path,
+        "has_token_cookie": "token=" in response.headers.get("set-cookie", ""),
     }
-    assert shape == {
-        "status": 303,
-        "location_has_ui": True,
-        "location_has_login_success": True,
-        "has_token_cookie": True,
-    }
+    assert shape == {"status": 303, "location_path": "/ui/login", "has_token_cookie": False}
+
+    monkeypatch.setattr(ps, "general_settings", {})
+    exchanged = client.post("/v3/login/exchange", json={"code": code})
+    assert exchanged.status_code == 200
+    assert jwt.decode(exchanged.json()["token"], options={"verify_signature": False})["key"] == "sk-fake-ui-key"
+    assert "token=" not in exchanged.headers.get("set-cookie", "")
+    assert client.post("/v3/login/exchange", json={"code": code}).status_code == 401
 
 
 def test_login_form_authenticate_raises_500(client, monkeypatch):
@@ -148,7 +154,7 @@ def test_login_form_authenticate_raises_500(client, monkeypatch):
 
 
 def test_v2_login_success_returns_token_and_redirect(client, monkeypatch):
-    """Pin: POST /v2/login returns JSON {redirect_url, token} + sets token cookie."""
+    """Pin: POST /v2/login returns JSON {redirect_url, token} and sets no token cookie."""
     _install_login_mocks(monkeypatch)
     response = client.post(
         "/v2/login",
@@ -171,7 +177,7 @@ def test_v2_login_success_returns_token_and_redirect(client, monkeypatch):
         "redirect_url_has_ui": True,
         "redirect_url_has_login_success": True,
         "token_in_body": True,
-        "token_cookie_set": True,
+        "token_cookie_set": False,
     }
 
 
@@ -278,17 +284,17 @@ def test_v3_login_authenticate_failure_500(client, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_v3_login_exchange_without_control_plane_url_404(client, monkeypatch):
-    """Pin: /v3/login/exchange gated on control_plane_url — 404 when absent."""
+def test_v3_login_exchange_without_control_plane_url_rejects_an_unknown_code(client, monkeypatch):
+    """Pin: /v3/login/exchange is open without control_plane_url in this fork, because every
+    redirect-based sign-in redeems its code here. A code the server never issued is still refused."""
     from litellm.proxy import proxy_server as ps
 
     monkeypatch.setattr(ps, "general_settings", {})
+    monkeypatch.setattr(ps, "redis_usage_cache", None)
 
-    response = client.post("/v3/login/exchange", json={"code": "abc"})
-    assert response.status_code == 404
-    body = response.json()
-    assert "control_plane_url" in str(body)
-    assert isinstance(body, dict)
+    response = client.post("/v3/login/exchange", json={"code": "never-issued"})
+    assert response.status_code == 401
+    assert "Invalid or expired login code" in str(response.json())
 
 
 def test_v3_login_exchange_missing_code_400(client, monkeypatch):
@@ -323,7 +329,7 @@ def test_v3_login_exchange_invalid_code_401(client, monkeypatch):
 
 
 def test_v3_login_exchange_success_returns_token_and_redirect(client, monkeypatch):
-    """Pin: valid code -> JSON {token, redirect_url} + token cookie + cache deleted (single-use)."""
+    """Pin: valid code -> JSON {token, redirect_url}, no token cookie, cache deleted (single-use)."""
     from litellm.proxy import proxy_server as ps
 
     monkeypatch.setattr(ps, "general_settings", {"control_plane_url": "https://cp.example.invalid"})
@@ -355,7 +361,7 @@ def test_v3_login_exchange_success_returns_token_and_redirect(client, monkeypatc
     assert shape == {
         "token": "jwt-token-xyz",
         "redirect_url": "https://litellm.example.invalid/ui?login=success",
-        "token_cookie_set": True,
+        "token_cookie_set": False,
         "cache_deleted_once": True,
     }
 
@@ -396,7 +402,8 @@ def test_login_form_honors_same_origin_return_to_cookie(client, monkeypatch):
     )
     assert response.status_code == 303
     assert response.headers.get("location", "") == return_to  # resumed the connect flow, not the dashboard
-    assert "token=" in response.headers.get("set-cookie", "")
+    # This fork sets no token cookie, so the flow resumes signed out (see CUSTOMIZATIONS.md).
+    assert "token=" not in response.headers.get("set-cookie", "")
 
 
 def test_login_form_honors_control_plane_return_to_cookie(client, monkeypatch):

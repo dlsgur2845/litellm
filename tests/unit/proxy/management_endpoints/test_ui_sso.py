@@ -7,6 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from types import SimpleNamespace
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -26,6 +27,7 @@ from litellm.proxy._types import (
     SSOUserDefinedValues,
 )
 from litellm.proxy.auth.jwt import ClaimReading
+from litellm.proxy.common_utils.state_cache import StateCache
 from litellm.proxy.management_endpoints.sso import CustomMicrosoftSSO
 from litellm.proxy.management_endpoints.types import CustomOpenID
 from litellm.proxy.management_endpoints.ui_sso import (
@@ -10851,7 +10853,10 @@ class TestPersistReturnToCookieSharedHelper:
         _persist_return_to_cookie(resp, "/mcp/authorize", _make_https_request())
         assert "litellm_cp_return_to=" not in self._cookie(resp)
 
-    def test_sso_dashboard_fallback_clears_a_return_to_cookie_it_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.asyncio
+    async def test_sso_dashboard_fallback_clears_a_return_to_cookie_it_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A plaintext (pre-upgrade or client-planted) litellm_cp_return_to is not honored by /sso/callback,
         and the dashboard landing must also expire it so the browser stops replaying the URL-bearing cookie
         (and tripping the edge firewall) for the rest of its lifetime."""
@@ -10861,10 +10866,13 @@ class TestPersistReturnToCookieSharedHelper:
         request: Final = _make_https_request()
         request.cookies = {"litellm_cp_return_to": "/mcp/authorize?client_id=llm_dcrc_abc"}
         assert read_return_to_cookie(request) is None
-        response: Final = _dashboard_redirect_response(request, "jwt", "/ui?login=success")
+        response: Final = await _dashboard_redirect_response(
+            request, "jwt", "/ui?login=success", None, StateCache()
+        )
         set_cookies: Final = response.headers.getlist("set-cookie")
-        assert response.status_code == 303 and response.headers["location"] == "/ui?login=success"
-        assert any(c.startswith("token=jwt") for c in set_cookies), set_cookies
+        # The session token travels behind a single-use code on the login page, never in a cookie.
+        assert response.status_code == 303 and response.headers["location"].startswith("/ui/login?code=")
+        assert not any(c.startswith("token=") for c in set_cookies), set_cookies
         assert any(c.startswith('litellm_cp_return_to=""') and "Max-Age=0" in c for c in set_cookies), set_cookies
 
     def test_cookie_is_secure_and_httponly_over_https(self, monkeypatch):
@@ -10911,82 +10919,56 @@ class TestPersistReturnToCookieSharedHelper:
 
 
 class TestSessionTokenCookie:
-    """Regression tests for the ``token`` session cookie set by every sign-in path
-    (username/password login, SSO callback, the CLI /v2, /v3 login exchange helpers).
-    It was previously set with no Secure/HttpOnly/SameSite attributes at all -- always
-    sent over plain HTTP and readable by any script on the page. HttpOnly must stay off
-    deliberately: the dashboard reads this cookie via document.cookie."""
+    """This fork never puts the dashboard session token in a cookie: the dashboard keeps it in
+    sessionStorage, so it is never sent implicitly with a request. Every sign-in path funnels
+    through ``set_session_token_cookie``, which is why pinning that one function covers them all."""
 
-    @staticmethod
-    def _cookie(resp) -> str:
-        return resp.headers.get("set-cookie", "")
-
-    def test_secure_over_direct_https(self, monkeypatch):
+    @pytest.mark.parametrize("make_request", [_make_https_request, _make_http_request], ids=["https", "http"])
+    def test_no_sign_in_path_sets_a_token_cookie(self, monkeypatch, make_request):
         from fastapi import Response
 
         from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
 
         monkeypatch.delenv("PROXY_BASE_URL", raising=False)
         resp = Response()
-        set_session_token_cookie(resp, _make_https_request(), "jwt-token-value")
-        cookie = self._cookie(resp)
-        assert "token=jwt-token-value" in cookie
-        assert "Secure" in cookie
-        assert "SameSite=lax" in cookie
-        assert "HttpOnly" not in cookie
+        set_session_token_cookie(resp, make_request(), "jwt-token-value")
 
-    def test_not_secure_over_direct_http(self, monkeypatch):
-        from fastapi import Response
+        assert resp.headers.getlist("set-cookie") == []
 
-        from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
 
-        monkeypatch.delenv("PROXY_BASE_URL", raising=False)
-        resp = Response()
-        set_session_token_cookie(resp, _make_http_request(), "jwt-token-value")
-        assert "Secure" not in self._cookie(resp)
+class TestLoginCodeRedirect:
+    """A redirect-based sign-in hands its session token to the dashboard through a single-use code,
+    the way the control-plane flow always did, so the token never appears in a URL or a cookie."""
 
-    def test_secure_behind_trusted_tls_terminating_proxy(self, monkeypatch):
-        """THE regression: TLS terminates at a reverse proxy, litellm only sees a
-        plain-HTTP hop, but the session cookie must still be marked Secure when the
-        operator has configured a trusted proxy that reports X-Forwarded-Proto: https."""
-        from fastapi import Response
+    @pytest.mark.asyncio
+    async def test_redirects_to_the_login_page_with_a_code_that_resolves_to_the_token(self) -> None:
+        from litellm.proxy.management_endpoints.ui_sso import login_code_redirect
 
-        from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
-
-        monkeypatch.delenv("PROXY_BASE_URL", raising=False)
-        monkeypatch.setattr(
-            "litellm.proxy.proxy_server.general_settings",
-            {"use_x_forwarded_for": True, "mcp_trusted_proxy_ranges": ["10.0.0.0/8"]},
+        sso_flow_cache: Final = StateCache()
+        response: Final = await login_code_redirect(
+            "https://proxy.example.com/ui/?login=success", "session.jwt.value", None, sso_flow_cache
         )
-        request = _make_http_request()
-        request.client.host = "10.0.0.5"
-        request.headers = {"X-Forwarded-Proto": "https"}
-        resp = Response()
-        set_session_token_cookie(resp, request, "jwt-token-value")
-        assert "Secure" in self._cookie(resp)
 
-    def test_untrusted_spoofed_forwarded_proto_is_ignored(self, monkeypatch):
-        from fastapi import Response
+        location: Final = urlparse(response.headers["location"])
+        code: Final = parse_qs(location.query)["code"][0]
+        assert response.status_code == 303
+        assert f"{location.scheme}://{location.netloc}{location.path}" == "https://proxy.example.com/ui/login"
+        assert "session.jwt.value" not in response.headers["location"]
+        assert response.headers.getlist("set-cookie") == []
+        assert await sso_flow_cache.async_get_cache(key=f"login_code:{code}") == {
+            "token": "session.jwt.value",
+            "redirect_url": "https://proxy.example.com/ui/?login=success",
+        }
 
-        from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
+    @pytest.mark.asyncio
+    async def test_two_sign_ins_never_share_a_code(self) -> None:
+        from litellm.proxy.management_endpoints.ui_sso import login_code_redirect
 
-        monkeypatch.delenv("PROXY_BASE_URL", raising=False)
-        monkeypatch.setattr("litellm.proxy.proxy_server.general_settings", {})
-        request = _make_http_request()
-        request.headers = {"X-Forwarded-Proto": "https"}
-        resp = Response()
-        set_session_token_cookie(resp, request, "jwt-token-value")
-        assert "Secure" not in self._cookie(resp)
+        sso_flow_cache: Final = StateCache()
+        first: Final = await login_code_redirect("/ui?login=success", "jwt-a", None, sso_flow_cache)
+        second: Final = await login_code_redirect("/ui?login=success", "jwt-b", None, sso_flow_cache)
 
-    def test_proxy_base_url_https_overrides_literal_http_scheme(self, monkeypatch):
-        from fastapi import Response
-
-        from litellm.proxy.management_endpoints.ui_sso import set_session_token_cookie
-
-        monkeypatch.setenv("PROXY_BASE_URL", "https://litellm.example.com")
-        resp = Response()
-        set_session_token_cookie(resp, _make_http_request(), "jwt-token-value")
-        assert "Secure" in self._cookie(resp)
+        assert first.headers["location"] != second.headers["location"]
 
 
 @pytest.mark.asyncio

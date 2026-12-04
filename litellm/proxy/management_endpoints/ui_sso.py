@@ -3204,13 +3204,7 @@ async def sso_return_to_redirect(
         return redirect_response
 
     if SSOAuthenticationHandler.validate_return_to(return_to):
-        code: Final = secrets.token_urlsafe(32)
-        cache_key: Final = f"login_code:{code}"
-        cache_value: Final = {"token": jwt_token, "redirect_url": return_to}
-        if redis_usage_cache is not None:
-            await redis_usage_cache.async_set_cache(key=cache_key, value=cache_value, ttl=60)
-        else:
-            await sso_flow_cache.async_set_cache(key=cache_key, value=cache_value, ttl=60)
+        code: Final = await stash_login_code(jwt_token, return_to, redis_usage_cache, sso_flow_cache)
 
         separator: Final = "&" if "?" in return_to else "?"
         redirect_url: Final = return_to + separator + urlencode({"login": "success", "code": code})
@@ -3225,22 +3219,49 @@ async def sso_return_to_redirect(
 _sso_return_to_redirect: Final = sso_return_to_redirect
 
 
-def set_session_token_cookie(response: Response, request: Request, jwt_token: str) -> None:
-    """Set the ``token`` session cookie shared by every sign-in path.
+def set_session_token_cookie(response: Response, request: Request, jwt_token: str) -> None:  # noqa: ARG001  # kept so every sign-in path still funnels through one place
+    """Deliberately sets nothing: this fork never puts the session token in a cookie.
 
-    Not HttpOnly: the dashboard reads this cookie via ``document.cookie`` to
-    populate its own Authorization headers (see
-    ``litellm/ui/litellm-dashboard/src/utils/cookieUtils.ts``), so marking it
-    HttpOnly would break login. Secure is still required whenever the public
-    origin is HTTPS, resolved the same trust-aware way as every other
-    litellm cookie."""
-    response.set_cookie(
-        key="token",
-        value=jwt_token,
-        secure=IPAddressUtils.is_request_https(request),
-        httponly=False,
-        samesite="lax",
-    )
+    The dashboard keeps the token in ``sessionStorage`` only (see
+    ``litellm/ui/litellm-dashboard/src/utils/cookieUtils.ts``), so a session ends with its
+    browser tab and the token is never sent implicitly with a request. JSON sign-in paths
+    return the token in the response body, and redirect paths hand it over through a
+    single-use login code (``login_code_redirect``). The server-side readers of the
+    ``token`` cookie, the MCP interactive sign-in and ``/login/resume``, therefore never
+    see a session and stay signed out."""
+
+
+async def stash_login_code(
+    jwt_token: str,
+    redirect_url: str,
+    redis_usage_cache: "RedisCache | None",
+    sso_flow_cache: StateCache,
+) -> str:
+    """Put the session JWT behind a single-use opaque code (60s TTL) that ``POST /v3/login/exchange``
+    redeems, so the token itself never lands in a URL, browser history or an access log."""
+    code: Final = secrets.token_urlsafe(32)
+    cache_key: Final = f"login_code:{code}"
+    cache_value: Final = {"token": jwt_token, "redirect_url": redirect_url}
+    if redis_usage_cache is not None:
+        await redis_usage_cache.async_set_cache(key=cache_key, value=cache_value, ttl=60)
+    else:
+        await sso_flow_cache.async_set_cache(key=cache_key, value=cache_value, ttl=60)
+    return code
+
+
+async def login_code_redirect(
+    dashboard_url: str,
+    jwt_token: str,
+    redis_usage_cache: "RedisCache | None",
+    sso_flow_cache: StateCache,
+) -> RedirectResponse:
+    """How a redirect-based sign-in (SSO, the HTML login form) gets its session token to the
+    dashboard without a cookie: the browser lands on the login page with a single-use code, and
+    the page trades it for the token. Without Redis the code lives in this worker's memory, so
+    run a single worker or configure Redis for these sign-in paths."""
+    code: Final = await stash_login_code(jwt_token, dashboard_url, redis_usage_cache, sso_flow_cache)
+    ui_root: Final = dashboard_url.split("?", 1)[0].rstrip("/")
+    return RedirectResponse(url=f"{ui_root}/login?{urlencode({'code': code})}", status_code=303)
 
 
 def _persist_return_to_cookie(response: Response, return_to: str | None, request: Request) -> None:
@@ -3289,12 +3310,19 @@ def _clear_rejected_return_to_cookie(response: Response, request: Request) -> No
         response.delete_cookie("litellm_cp_return_to")
 
 
-def _dashboard_redirect_response(request: Request, jwt_token: str, litellm_dashboard_ui: str) -> RedirectResponse:
-    """The post-SSO dashboard landing, used when there is no honored ``return_to``. Sets the session
-    cookie and expires a ``litellm_cp_return_to`` the reader rejected."""
+async def _dashboard_redirect_response(
+    request: Request,
+    jwt_token: str,
+    litellm_dashboard_ui: str,
+    redis_usage_cache: "RedisCache | None",
+    sso_flow_cache: StateCache,
+) -> RedirectResponse:
+    """The post-SSO dashboard landing, used when there is no honored ``return_to``. Hands over the session
+    token (see ``login_code_redirect``) and expires a ``litellm_cp_return_to`` the reader rejected."""
     verbose_proxy_logger.info("Redirecting to %s", litellm_dashboard_ui)
-    redirect_response: Final = RedirectResponse(url=litellm_dashboard_ui, status_code=303)
-    set_session_token_cookie(redirect_response, request, jwt_token)
+    redirect_response: Final = await login_code_redirect(
+        litellm_dashboard_ui, jwt_token, redis_usage_cache, sso_flow_cache
+    )
     _clear_rejected_return_to_cookie(redirect_response, request)
     return redirect_response
 
@@ -4089,6 +4117,9 @@ class SSOAuthenticationHandler:
 
         verbose_proxy_logger.info("user_defined_values for creating ui key: %s", user_defined_values)
 
+        from litellm.proxy.auth.login_utils import end_other_ui_sessions
+
+        await end_other_ui_sessions(_require_sso_user_id(user_defined_values["user_id"]))
         response: Final = await generate_key_helper_fn(
             llm_router=None,
             request_type="key",
@@ -4192,7 +4223,9 @@ class SSOAuthenticationHandler:
 
         if user_id is not None and isinstance(user_id, str):
             litellm_dashboard_ui += "?login=success"
-        return _dashboard_redirect_response(request, jwt_token, litellm_dashboard_ui)
+        return await _dashboard_redirect_response(
+            request, jwt_token, litellm_dashboard_ui, redis_usage_cache, sso_flow_cache
+        )
 
     @staticmethod
     @with_service_target(SSO_SESSIONS_TARGET)

@@ -28,6 +28,7 @@ _POLICY_NO_BREACH_CHECK = {"password_policy_check_breached_passwords": False}
 def _make_user_row(password: str | None) -> MagicMock:
     user = MagicMock()
     user.user_id = "user-123"
+    user.user_email = "user-123@example.com"
     user.password = password
     return user
 
@@ -281,7 +282,7 @@ async def test_change_password_rejects_breached_password():
     """With the default policy, the new password is screened against HIBP."""
     from litellm.proxy._types import ChangePasswordRequest
 
-    breached_password = "Password123!"
+    breached_password = "Passw0rd729!"
     prisma = _make_prisma(_make_user_row(hash_password(CURRENT_PASSWORD)))
 
     with (

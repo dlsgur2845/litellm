@@ -123,9 +123,92 @@ def test_validate_password_policy_honors_relaxed_config():
     }
     # 8 chars, has upper/lower/number, no special char: fails default policy,
     # passes the relaxed one above.
-    validate_password_policy("Abcd1234", general_settings)
+    validate_password_policy("Qmzp8274", general_settings)
     with pytest.raises(ProxyException):
-        validate_password_policy("Abcd1234", {})
+        validate_password_policy("Qmzp8274", {})
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        "Str0ng!1234Pwd",
+        "Str0ng!4321Pwd",
+        "Str0ng!Pabcd72",
+        "Str0ng!PDCBA72",
+        "Str0ng!PwXyZa7",
+    ],
+)
+def test_validate_password_policy_rejects_four_sequential_characters_in_either_direction(password):
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy(password, {})
+    assert "sequential characters" in exc_info.value.message
+
+
+@pytest.mark.parametrize("password", ["Str0ng!123Pwd9", "Str0ng!Pabc729", "Str0ng!P1a2b3c"])
+def test_validate_password_policy_accepts_runs_of_three_and_interleaved_sequences(password):
+    validate_password_policy(password, {})
+
+
+@pytest.mark.parametrize("password", ["Str0ng!Paaaa72", "Str0ng!P7777wd", "Str0ng!!!!Pwd7"])
+def test_validate_password_policy_rejects_one_character_four_times_in_a_row(password):
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy(password, {})
+    assert "not repeat one character 4 or more times" in exc_info.value.message
+
+
+def test_validate_password_policy_accepts_one_character_three_times_in_a_row():
+    validate_password_policy("Str0ng!Paaa72x", {})
+
+
+@pytest.mark.parametrize("password", ["Str0ng!admin72", "Str0ng!ADMIN72", "MyPassword!72x"])
+def test_validate_password_policy_rejects_default_blacklisted_words_in_any_case(monkeypatch, password):
+    monkeypatch.delenv("PASSWORD_BLACKLIST", raising=False)
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy(password, {})
+    assert "commonly used word" in exc_info.value.message
+
+
+def test_validate_password_policy_reads_the_blacklist_from_the_environment(monkeypatch):
+    monkeypatch.setenv("PASSWORD_BLACKLIST", " Acme , welcome,")
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy("Str0ng!acme72x", {})
+    assert "commonly used word" in exc_info.value.message
+    # The default words are replaced by the configured list, not added to it.
+    validate_password_policy("Str0ng!admin72", {})
+
+
+@pytest.mark.parametrize(
+    "password, user_id, user_email",
+    [
+        ("Str0ng!jdoe-729", "jdoe-7", None),
+        ("Str0ng!JDOE-729", "jdoe-7", None),
+        ("jane.doe@corp.io!7Xq", None, "jane.doe@corp.io"),
+        ("Str0ng!Jane.Doe72", None, "jane.doe@corp.io"),
+    ],
+)
+def test_validate_password_policy_rejects_a_password_built_from_the_account_name(password, user_id, user_email):
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy(password, {}, user_id=user_id, user_email=user_email)
+    assert "user ID or email" in exc_info.value.message
+
+
+def test_validate_password_policy_ignores_an_email_local_part_too_short_to_be_telling():
+    validate_password_policy("Str0ng!Pwd-al72", {}, user_email="al@corp.io")
+
+
+def test_validate_password_policy_checks_the_account_name_only_when_given_one():
+    validate_password_policy("Str0ng!jdoe-729", {})
+
+
+def test_validate_password_policy_requires_a_letter_even_with_both_case_rules_off():
+    general_settings = {
+        "password_policy_require_uppercase": False,
+        "password_policy_require_lowercase": False,
+    }
+    with pytest.raises(ProxyException) as exc_info:
+        validate_password_policy("8274!6190#537", general_settings)
+    assert "include a letter" in exc_info.value.message
+    validate_password_policy("8274!6190#53x", general_settings)
 
 
 def test_validate_password_policy_honors_stricter_min_length():
@@ -163,13 +246,13 @@ def test_validate_password_policy_rejects_unicode_letter_as_special_character():
     digits-only password like this one (no real symbol) must still be
     rejected."""
     with pytest.raises(ProxyException) as exc_info:
-        validate_password_policy("Passwörd1234", {})
+        validate_password_policy("Passwörd7294", {})
     assert "special character" in exc_info.value.message
 
 
 def test_validate_password_policy_accepts_real_special_character_with_unicode_letters():
     """Same base password as the rejection test above, plus an actual symbol."""
-    assert validate_password_policy("Passwörd1234!", {}) is None
+    assert validate_password_policy("Passwörd7294!", {}) is None
 
 
 @pytest.mark.asyncio

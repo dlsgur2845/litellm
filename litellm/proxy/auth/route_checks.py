@@ -1048,8 +1048,8 @@ class RouteChecks:
         if route == "/user/password/change":
             return
 
-        # Self-service logout; the endpoint only revokes the caller's own session key.
-        if route == "/session/logout":
+        # Self-service logout and renewal; the endpoints only touch the caller's own session key.
+        if route in ("/session/logout", "/session/refresh"):
             return
 
         if RouteChecks.is_self_scoped_credential_route(route=route, request=request):

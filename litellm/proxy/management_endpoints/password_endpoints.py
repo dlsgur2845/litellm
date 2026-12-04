@@ -138,7 +138,12 @@ async def change_password(
             detail=_error_detail("New password must be different from the current password."),
         )
 
-    validate_password_policy(data.new_password, general_settings)
+    validate_password_policy(
+        data.new_password,
+        general_settings,
+        user_id=user_id,
+        user_email=user_row.user_email if user_row is not None else None,
+    )
     await validate_password_not_breached(data.new_password, general_settings, hibp_client)
 
     password_update: Final[prisma_types.LiteLLM_UserTableUpdateInput] = {

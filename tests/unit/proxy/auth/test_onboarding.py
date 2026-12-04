@@ -643,7 +643,7 @@ async def test_claim_token_rejects_breached_password_before_consuming_invite(htt
     """A password found in the HIBP corpus must be rejected and never stored."""
     from litellm.proxy.proxy_server import claim_onboarding_link
 
-    password = "P@ssword123456"
+    password = "P@ssword729461"
     respx.get(_hibp_url_for(password)).mock(
         return_value=httpx.Response(200, text=f"{_hibp_suffix_for(password)}:1387")
     )

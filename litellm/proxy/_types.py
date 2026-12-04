@@ -986,6 +986,7 @@ class LiteLLMRoutes(enum.Enum):
         "/management/v1/users/bulk_delete",  # proxy admins delete anyone, org admins only their orgs' users; others 403
         "/user/password/change",  # endpoint only ever writes the caller's own row
         "/session/logout",  # endpoint only ever revokes the caller's own session key
+        "/session/refresh",  # endpoint only ever extends the caller's own session key
         "/model/{model_id}/update",
         "/prompt/list",
         "/prompt/info",
@@ -1843,6 +1844,14 @@ class ChangePasswordResponse(LiteLLMPydanticObjectBase):
 
 class SessionLogoutResponse(LiteLLMPydanticObjectBase):
     message: str
+
+
+class SessionRefreshRequest(LiteLLMPydanticObjectBase):
+    token: str = Field(repr=False, description="The session JWT the dashboard currently holds.")
+
+
+class SessionRefreshResponse(LiteLLMPydanticObjectBase):
+    token: str = Field(repr=False, description="The same session, as a JWT with a later expiry.")
 
 
 class DeleteUserRequest(LiteLLMPydanticObjectBase):

@@ -237,7 +237,12 @@ async def _hash_password_in_dict(
     flagged for a forced password change at next login."""
     if "password" in data and data["password"] is not None:
         if not password_prevalidated:
-            validate_password_policy(data["password"], general_settings)
+            validate_password_policy(
+                data["password"],
+                general_settings,
+                user_id=data.get("user_id"),
+                user_email=data.get("user_email"),
+            )
             await validate_password_not_breached(data["password"], general_settings, hibp_client)
         data["password"] = await run_off_loop_if_fips(hash_password, data["password"])
         data["password_reset_required"] = True

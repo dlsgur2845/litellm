@@ -5,6 +5,10 @@ user (``/user/update``, ``/user/bulk_update``, and the invitation onboarding
 claim flow), so the strength bar is configured in one place instead of
 per-endpoint.
 
+On top of the configurable length and character-class bar, a password may not
+contain a run of sequential or repeated characters, a word from the
+``PASSWORD_BLACKLIST`` environment variable, or the account's own id or email.
+
 Also screens new passwords against known data breaches via the
 haveibeenpwned.com (HIBP) k-anonymity range API: only the first 5 characters
 of the password's SHA-1 hash ever leave the proxy, and the check fails open
@@ -13,6 +17,7 @@ of the password's SHA-1 hash ever leave the proxy, and the check fails open
 
 import asyncio
 import hashlib
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -30,6 +35,12 @@ HIBP_TIMEOUT_SECONDS: Final = 5.0
 
 DEFAULT_MIN_LENGTH: Final = 12
 MIN_ALLOWED_LENGTH: Final = 8
+
+PASSWORD_BLACKLIST_ENV: Final = "PASSWORD_BLACKLIST"
+DEFAULT_PASSWORD_BLACKLIST: Final = "admin,password"
+RUN_LENGTH: Final = 4
+MIN_IDENTITY_FRAGMENT_LENGTH: Final = 4
+_SEQUENCES: Final = ("0123456789", "9876543210", "abcdefghijklmnopqrstuvwxyz", "zyxwvutsrqponmlkjihgfedcba")
 
 
 def _has_uppercase(password: str) -> bool:
@@ -50,6 +61,31 @@ def _has_special_character(password: str) -> bool:
     character of "Passwörd1234") cannot be miscounted as the required
     special character the way an ASCII-only `[^A-Za-z0-9]` regex would."""
     return any(not ch.isalnum() for ch in password)
+
+
+def _windows(text: str) -> tuple[str, ...]:
+    return tuple(text[start : start + RUN_LENGTH] for start in range(len(text) - RUN_LENGTH + 1))
+
+
+def _has_sequential_run(password: str) -> bool:
+    """``RUN_LENGTH`` or more keyboard-trivial neighbours in a row, ascending or descending (1234, dcba)."""
+    return any(any(window in sequence for sequence in _SEQUENCES) for window in _windows(password.lower()))
+
+
+def _has_repeated_run(password: str) -> bool:
+    return any(len(set(window)) == 1 for window in _windows(password))
+
+
+def blacklisted_words() -> tuple[str, ...]:
+    configured: Final = os.getenv(PASSWORD_BLACKLIST_ENV, DEFAULT_PASSWORD_BLACKLIST)
+    return tuple(word.strip().lower() for word in configured.split(",") if word.strip())
+
+
+def _identity_fragments(user_id: str | None, user_email: str | None) -> tuple[str, ...]:
+    """What names the account: its id, its email, and the email's local part when long enough to be telling."""
+    local_part: Final = user_email.split("@", 1)[0] if user_email else ""
+    candidates: Final = (user_id, user_email, local_part if len(local_part) >= MIN_IDENTITY_FRAGMENT_LENGTH else None)
+    return tuple(candidate.lower() for candidate in candidates if candidate)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,21 +119,47 @@ def get_password_policy(general_settings: Mapping[str, object]) -> PasswordPolic
     )
 
 
-def _policy_violations(password: str, policy: PasswordPolicy) -> tuple[str, ...]:
+def _policy_violations(
+    password: str,
+    policy: PasswordPolicy,
+    user_id: str | None = None,
+    user_email: str | None = None,
+) -> tuple[str, ...]:
+    lowered: Final = password.lower()
     checks: Final = (
         (len(password) < policy.min_length, f"be at least {policy.min_length} characters long"),
         (policy.require_uppercase and not _has_uppercase(password), "include an uppercase letter"),
         (policy.require_lowercase and not _has_lowercase(password), "include a lowercase letter"),
+        (not any(ch.isalpha() for ch in password), "include a letter"),
         (policy.require_numbers and not _has_digit(password), "include a number"),
         (policy.require_special_characters and not _has_special_character(password), "include a special character"),
+        (
+            _has_sequential_run(password),
+            f"not contain {RUN_LENGTH} or more sequential characters (e.g. 1234, abcd)",
+        ),
+        (_has_repeated_run(password), f"not repeat one character {RUN_LENGTH} or more times in a row"),
+        (any(word in lowered for word in blacklisted_words()), "not contain a commonly used word"),
+        (
+            any(fragment in lowered for fragment in _identity_fragments(user_id, user_email)),
+            "not contain the account's user ID or email",
+        ),
     )
     return tuple(message for failed, message in checks if failed)
 
 
-def validate_password_policy(password: str, general_settings: Mapping[str, object]) -> None:
-    """Raise ``ProxyException`` (400) if ``password`` fails the configured policy."""
+def validate_password_policy(
+    password: str,
+    general_settings: Mapping[str, object],
+    *,
+    user_id: str | None = None,
+    user_email: str | None = None,
+) -> None:
+    """Raise ``ProxyException`` (400) if ``password`` fails the configured policy.
+
+    ``user_id`` and ``user_email`` name the account the password is for, when the caller knows it,
+    so a password built from the account's own name is refused."""
     policy: Final = get_password_policy(general_settings)
-    violations: Final = _policy_violations(password, policy)
+    violations: Final = _policy_violations(password, policy, user_id, user_email)
     if not violations:
         return
     raise ProxyException(

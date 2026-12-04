@@ -7,6 +7,7 @@ to login_utils.py for better reusability.
 
 import asyncio
 import hashlib
+import json
 import os
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -632,6 +633,25 @@ class TestEncodeUiSessionJwt:
             token = encode_ui_session_jwt({"user_id": "u1"}, "sk-master-for-tests")
         remaining = self._decode(token)["exp"] - int(time.time())
         assert 0 < remaining <= 3600
+
+    def test_session_token_states_its_full_lifetime_for_the_dashboard(self):
+        """The dashboard renews a session once half of its lifetime is left, and a token only says
+        when it ends, so the lifetime itself has to travel with it."""
+        from litellm.proxy.auth.login_utils import encode_ui_session_jwt
+
+        with patch("litellm.proxy.auth.login_utils.LITELLM_UI_SESSION_DURATION", "20m"):
+            token = encode_ui_session_jwt({"user_id": "u1"}, "sk-master-for-tests")
+
+        assert self._decode(token)["session_duration_seconds"] == 20 * 60
+
+    def test_a_renewal_can_pin_the_expiry_it_also_writes_to_the_session_key(self):
+        from litellm.proxy.auth.login_utils import encode_ui_session_jwt
+
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=7)
+
+        token = encode_ui_session_jwt({"user_id": "u1"}, "sk-master-for-tests", expires_at)
+
+        assert self._decode(token)["exp"] == int(expires_at.timestamp())
 
     def test_cookie_is_accepted_by_the_exp_requiring_session_reader(self):
         """The regression this change exists for: before it, the UI cookie carried no
@@ -2527,3 +2547,169 @@ async def test_standard_login_past_the_throttle_keeps_its_answer_when_its_user_g
     result: Final = await _login_whose_user_gets_blocked_during_the_row_lookup(monkeypatch, _SCRYPT_ROW)
 
     assert result.key == "sk-ui"
+
+
+def _stored_lockout(mock_prisma_client: MagicMock) -> dict:
+    """The metadata the last sign-in attempt wrote to the user row."""
+    return json.loads(mock_prisma_client.db.litellm_usertable.update.call_args.kwargs["data"]["metadata"])
+
+
+class TestAccountLockoutOnDatabaseSignIn:
+    """Wrong passwords are counted per account in the user row, whatever address they come from.
+    Reaching MAX_LOGIN_ATTEMPTS locks the account, and a locked account refuses the right password too."""
+
+    PASSWORD: Final = "Str0ng!Passw0rd"
+
+    async def _sign_in(self, mock_prisma_client: MagicMock, password: str) -> LoginResult:
+        env: Final = {**_DB_LOGIN_ENV, "MAX_LOGIN_ATTEMPTS": "3", "LOGIN_LOCKOUT_MINUTES": "2"}
+        with patch.dict(os.environ, env):
+            with patch(  # test-quality-ok: a real key mint needs a database
+                "litellm.proxy.auth.login_utils.generate_key_helper_fn",
+                new_callable=AsyncMock,
+                return_value={"token": "session-token"},
+            ):
+                return await authenticate_user(
+                    username="reset@example.com",
+                    password=password,
+                    master_key=MASTER_KEY,
+                    prisma_client=mock_prisma_client,
+                    throttle=_unlimited_throttle(),
+                    general_settings=_POLICY_NO_BREACH_CHECK,
+                )
+
+    async def _wrong_password(self, row: MagicMock, mock_prisma_client: MagicMock) -> ProxyException:
+        with pytest.raises(ProxyException) as exc_info:
+            await self._sign_in(mock_prisma_client, "not-the-password")
+        row.metadata = _stored_lockout(mock_prisma_client)
+        return exc_info.value
+
+    @pytest.mark.asyncio
+    async def test_wrong_passwords_count_down_and_then_lock_out_the_right_password(self):
+        row = _db_user_row(password=self.PASSWORD)
+        row.metadata = {"team": "kept"}
+        mock_prisma_client = _prisma_with_user(row)
+
+        first = await self._wrong_password(row, mock_prisma_client)
+        second = await self._wrong_password(row, mock_prisma_client)
+        third = await self._wrong_password(row, mock_prisma_client)
+
+        assert [error.code for error in (first, second, third)] == ["401", "401", "401"]
+        assert first.message.endswith("Remaining attempts: 2")
+        assert second.message.endswith("Remaining attempts: 1")
+        assert third.message.endswith("Account locked for 2 minutes.")
+        assert row.metadata["team"] == "kept"
+
+        with pytest.raises(ProxyException) as exc_info:
+            await self._sign_in(mock_prisma_client, self.PASSWORD)
+        assert exc_info.value.code == "403"
+        assert exc_info.value.param == "account_locked"
+
+    @pytest.mark.asyncio
+    async def test_a_successful_sign_in_forgets_earlier_wrong_passwords(self):
+        row = _db_user_row(password=self.PASSWORD)
+        row.metadata = {"team": "kept"}
+        mock_prisma_client = _prisma_with_user(row)
+        await self._wrong_password(row, mock_prisma_client)
+        await self._wrong_password(row, mock_prisma_client)
+
+        result = await self._sign_in(mock_prisma_client, self.PASSWORD)
+
+        assert result.key == "session-token"
+        assert _stored_lockout(mock_prisma_client) == {"team": "kept"}
+
+    @pytest.mark.asyncio
+    async def test_the_right_password_works_again_once_the_lock_has_run_out(self):
+        row = _db_user_row(password=self.PASSWORD)
+        row.metadata = {"login_locked_until": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+        mock_prisma_client = _prisma_with_user(row)
+
+        result = await self._sign_in(mock_prisma_client, self.PASSWORD)
+
+        assert result.key == "session-token"
+        assert _stored_lockout(mock_prisma_client) == {}
+
+    @pytest.mark.asyncio
+    async def test_wrong_passwords_are_not_counted_without_max_login_attempts(self):
+        row = _db_user_row(password=self.PASSWORD)
+        row.metadata = {}
+        mock_prisma_client = _prisma_with_user(row)
+
+        with patch.dict(os.environ, _DB_LOGIN_ENV):
+            os.environ.pop("MAX_LOGIN_ATTEMPTS", None)
+            with pytest.raises(ProxyException) as exc_info:
+                await authenticate_user(
+                    username="reset@example.com",
+                    password="not-the-password",
+                    master_key=MASTER_KEY,
+                    prisma_client=mock_prisma_client,
+                    throttle=_unlimited_throttle(),
+                    general_settings=_POLICY_NO_BREACH_CHECK,
+                )
+
+        assert "Remaining attempts" not in exc_info.value.message
+        mock_prisma_client.db.litellm_usertable.update.assert_not_called()
+
+
+class TestOneDashboardSessionPerUser:
+    """A sign-in ends every session the same user already had, so an account is never signed in
+    from two places at once. The old sessions go before the new key exists, never after."""
+
+    async def _sign_in(self, username: str, password: str, mock_prisma_client: MagicMock) -> list[str]:
+        events: Final[list[str]] = []
+
+        async def _revoke(user_id: str, **_: object) -> int:
+            events.append(f"revoke:{user_id}")
+            return 1
+
+        async def _mint(**_: object) -> dict:
+            events.append("mint")
+            return {"token": "session-token"}
+
+        with patch.dict(os.environ, _DB_LOGIN_ENV):
+            with (
+                patch(  # test-quality-ok: revoking needs a database of session keys
+                    "litellm.proxy.management_endpoints.session_endpoints.revoke_ui_session_keys", _revoke
+                ),
+                patch(  # test-quality-ok: a real key mint needs a database
+                    "litellm.proxy.auth.login_utils.generate_key_helper_fn", _mint
+                ),
+                patch(  # test-quality-ok: the env admin branch upserts its user row through the endpoint
+                    "litellm.proxy.auth.login_utils.user_update", AsyncMock()
+                ),
+            ):
+                try:
+                    await authenticate_user(
+                        username=username,
+                        password=password,
+                        master_key=MASTER_KEY,
+                        prisma_client=mock_prisma_client,
+                        throttle=_unlimited_throttle(),
+                        general_settings=_POLICY_NO_BREACH_CHECK,
+                    )
+                except ProxyException:
+                    events.append("rejected")
+        return events
+
+    @pytest.mark.asyncio
+    async def test_a_database_user_signing_in_ends_their_earlier_sessions_first(self):
+        row = _db_user_row(password="Str0ng!Passw0rd")
+        row.metadata = {}
+
+        events = await self._sign_in("reset@example.com", "Str0ng!Passw0rd", _prisma_with_user(row))
+
+        assert events == ["revoke:reset-user-1", "mint"]
+
+    @pytest.mark.asyncio
+    async def test_the_env_admin_signing_in_ends_the_admins_earlier_sessions_first(self):
+        events = await self._sign_in("admin", "admin-password", _prisma_with_user(None))
+
+        assert events == [f"revoke:{LITELLM_PROXY_ADMIN_NAME}", "mint"]
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_sign_in_ends_nobodys_session(self):
+        row = _db_user_row(password="Str0ng!Passw0rd")
+        row.metadata = {}
+
+        events = await self._sign_in("reset@example.com", "not-the-password", _prisma_with_user(row))
+
+        assert events == ["rejected"]

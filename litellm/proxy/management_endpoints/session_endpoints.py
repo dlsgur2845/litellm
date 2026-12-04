@@ -2,7 +2,8 @@
 UI session revocation.
 
 POST /session/logout — revoke the UI session key this request authenticated with.
-revoke_ui_session_keys — revoke every UI session key a user holds (password writes).
+POST /session/refresh — push that key's expiry out and reissue its session JWT.
+revoke_ui_session_keys — revoke every UI session key a user holds (password writes, new sign-ins).
 
 Logging out of the dashboard was purely client-side (cookies cleared, redirect);
 the DB-backed virtual key minted at login stayed valid until
@@ -16,8 +17,9 @@ that takes no body cannot be aimed at other keys.
 
 from typing import TYPE_CHECKING, Annotated, Final, cast
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from litellm._logging import verbose_proxy_logger
 from litellm.constants import UI_SESSION_TOKEN_TEAM_ID
@@ -26,7 +28,10 @@ from litellm.proxy._types import (
     HTTPExceptionErrorDetail,
     LiteLLM_VerificationToken,
     SessionLogoutResponse,
+    SessionRefreshRequest,
+    SessionRefreshResponse,
     UserAPIKeyAuth,
+    hash_token,
 )
 from litellm.proxy.auth.auth_checks import delete_cache_key_objects
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
@@ -41,9 +46,12 @@ from litellm.repositories.verification_token_repository import (
 if TYPE_CHECKING:
     from prisma import types as prisma_types
 
+    from litellm.types.proxy.ui_sso import ReturnedUITokenObject
+
 router: Final = APIRouter()
 
 _TOKEN_LIST: Final = TypeAdapter(list[str])
+_SESSION_CLAIMS: Final = TypeAdapter(dict[str, object])
 
 
 def _error_detail(message: str) -> HTTPExceptionErrorDetail:
@@ -57,14 +65,15 @@ async def revoke_ui_session_keys(
     *,
     keep_hashed_token: str | None = None,
     litellm_changed_by: str | None = None,
+    reason: str = "a password change",
 ) -> int:
     """Revoke every UI session key belonging to ``user_id``, except
     ``keep_hashed_token`` (the caller's own session on a self-service password
-    change; the other password-write paths revoke all).
+    change; the other password-write paths and a new sign-in revoke all).
 
-    Best-effort: the password write this runs after has already committed, so a
-    revocation failure is logged loudly rather than failing the request — the
-    unrevoked keys still expire at LITELLM_UI_SESSION_DURATION.
+    Best-effort: the password write or sign-in this runs for has already been
+    decided, so a revocation failure is logged loudly rather than failing the
+    request — the unrevoked keys still expire at LITELLM_UI_SESSION_DURATION.
 
     Returns the number of sessions revoked.
     """
@@ -101,9 +110,10 @@ async def revoke_ui_session_keys(
             proxy_logging_obj=proxy_logging_obj,
         )
         verbose_proxy_logger.info(
-            "Revoked %s UI session key(s) for user_id=%s after password change",
+            "Revoked %s UI session key(s) for user_id=%s after %s",
             len(revoked_tokens),
             user_id,
+            reason,
         )
         return len(revoked_tokens)
     except Exception:  # noqa: BLE001  # the password write committed; revocation must not undo that
@@ -173,4 +183,69 @@ async def session_logout(
     response.delete_cookie("token")
     return SessionLogoutResponse(
         message="Session revoked." if revoked else "Session already revoked.",
+    )
+
+
+@router.post(
+    "/session/refresh",
+    tags=("UI Session",),
+)
+async def session_refresh(
+    data: SessionRefreshRequest,
+    user_api_key_dict: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
+) -> SessionRefreshResponse:
+    """
+    Slide the UI session this request authenticated with.
+
+    Pushes the session key's expiry LITELLM_UI_SESSION_DURATION into the future
+    and returns the session JWT reissued with the matching ``exp``. The key
+    itself is unchanged, so requests already in flight keep working. Only the
+    session that owns the presented JWT can renew it: the JWT must be signed by
+    this proxy, unexpired, and carry the key this request authenticated with.
+    """
+    from litellm.proxy.auth.login_utils import encode_ui_session_jwt, ui_session_expiry
+    from litellm.proxy.proxy_server import master_key, prisma_client, proxy_logging_obj, user_api_key_cache
+
+    if prisma_client is None or master_key is None:
+        raise HTTPException(
+            status_code=500,
+            detail=_error_detail(CommonProxyErrors.db_not_connected_error.value),
+        )
+
+    if user_api_key_dict.team_id != UI_SESSION_TOKEN_TEAM_ID:
+        raise HTTPException(
+            status_code=403,
+            detail=_error_detail("Only UI session tokens can be renewed through this endpoint."),
+        )
+
+    try:
+        claims: Final = _SESSION_CLAIMS.validate_python(jwt.decode(data.token, master_key, algorithms=["HS256"]))
+    except (jwt.InvalidTokenError, ValidationError) as e:
+        raise HTTPException(status_code=401, detail=_error_detail("Session token is invalid or expired.")) from e
+
+    hashed_token: Final = user_api_key_dict.token
+    session_key: Final = claims.get("key")
+    if hashed_token is None or not isinstance(session_key, str) or hash_token(session_key) != hashed_token:
+        raise HTTPException(
+            status_code=401,
+            detail=_error_detail("Session token does not belong to the session making this request."),
+        )
+
+    expires_at: Final = ui_session_expiry()
+    where_token: Final[prisma_types.LiteLLM_VerificationTokenWhereInput] = {"token": hashed_token}
+    await VerificationTokenRepository(prisma_client).table.update_many(
+        where=where_token,
+        data={"expires": expires_at},
+    )
+    await delete_cache_key_objects(
+        hashed_tokens=(hashed_token,),
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=proxy_logging_obj,
+    )
+    return SessionRefreshResponse(
+        token=encode_ui_session_jwt(
+            cast("ReturnedUITokenObject", claims),  # cast-ok: claims this proxy signed from a ReturnedUITokenObject
+            master_key,
+            expires_at,
+        )
     )

@@ -29,6 +29,7 @@ from litellm.proxy._types import (
     UpdateUserRequest,
     UserAPIKeyAuth,
 )
+from litellm.proxy.auth import login_lockout
 from litellm.proxy.auth.auth_utils import is_sso_provider_fully_configured
 from litellm.proxy.auth.login_throttle import LoginAttempt, LoginThrottle
 from litellm.proxy.auth.password_policy import is_breach_check_enabled, is_password_breached
@@ -158,6 +159,18 @@ def get_ui_credentials(master_key: str | None) -> tuple[str, str]:
             code=500,
         )
     return ui_username, ui_password
+
+
+async def end_other_ui_sessions(user_id: str) -> None:
+    """One dashboard session per user. Run right before a sign-in mints its session key, so the
+    key it mints is the only one left and every earlier session gets a 401 on its next request."""
+    from litellm.proxy.management_endpoints.session_endpoints import revoke_ui_session_keys
+
+    await revoke_ui_session_keys(
+        user_id=user_id,
+        user_api_key_dict=UserAPIKeyAuth(user_id=user_id),
+        reason="a new sign-in",
+    )
 
 
 def _matches_env_credentials(username: str, password: str, master_key: str | None) -> bool:
@@ -351,6 +364,7 @@ async def _sign_in(
         )
 
         if os.getenv("DATABASE_URL") is not None:
+            await end_other_ui_sessions(key_user_id)
             response = await generate_key_helper_fn(
                 llm_router=None,
                 request_type="key",
@@ -418,6 +432,8 @@ async def _sign_in(
         user_role = getattr(_user_row, "user_role", LitellmUserRoles.INTERNAL_USER_VIEW_ONLY)
         user_email: Final = getattr(_user_row, "user_email", "unknown")
         _password: Final = getattr(_user_row, "password", "unknown")
+        lockout_metadata: Final = login_lockout.user_metadata(getattr(_user_row, "metadata", None))
+        login_lockout.refuse_if_locked(lockout_metadata, datetime.now(timezone.utc))
 
         if _password is None:
             raise ProxyException(
@@ -437,7 +453,9 @@ async def _sign_in(
                 prisma_client=prisma_client,
             )
             password_reset_required: Final = breached_now or getattr(_user_row, "password_reset_required", None) is True
+            await login_lockout.clear_after_successful_sign_in(prisma_client, user_id, lockout_metadata)
             if os.getenv("DATABASE_URL") is not None:
+                await end_other_ui_sessions(user_id)
                 response = await generate_key_helper_fn(
                     llm_router=None,
                     request_type="key",
@@ -475,8 +493,11 @@ async def _sign_in(
             )
         else:
             await attempt.failed()
+            lockout_notice: Final = await login_lockout.record_failed_sign_in(
+                prisma_client, user_id, lockout_metadata, datetime.now(timezone.utc)
+            )
             raise ProxyException(
-                message=_invalid_credentials_message(general_settings),
+                message="\n".join(filter(None, (_invalid_credentials_message(general_settings), lockout_notice))),
                 type=ProxyErrorTypes.auth_error,
                 param="invalid_credentials",
                 code=401,
@@ -491,17 +512,21 @@ async def _sign_in(
         )
 
 
-def _ui_session_exp_timestamp() -> int:
-    """The ``exp`` claim (unix seconds) for a UI session cookie, ``LITELLM_UI_SESSION_DURATION``
-    from now. The virtual key sealed inside the cookie already expires after this same
-    duration; stamping the JWT itself gives the cookie the bounded lifetime the dashboard's
-    client-side expiry check and the server-side session-cookie readers both assume, instead
-    of a token that stays signature-valid until the master key rotates."""
-    ttl_seconds: Final = duration_in_seconds(LITELLM_UI_SESSION_DURATION)
-    return int((datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)).timestamp())
+SESSION_DURATION_CLAIM: Final = "session_duration_seconds"
 
 
-def encode_ui_session_jwt(returned_ui_token_object: ReturnedUITokenObject, master_key: str) -> str:
+def ui_session_expiry() -> datetime:
+    """When a UI session minted or renewed now runs out, ``LITELLM_UI_SESSION_DURATION`` from now.
+    The session JWT's ``exp`` and the expiry of the virtual key sealed inside it are both set to
+    this, so the dashboard's client-side expiry check and the server agree on one lifetime."""
+    return datetime.now(timezone.utc) + timedelta(seconds=duration_in_seconds(LITELLM_UI_SESSION_DURATION))
+
+
+def encode_ui_session_jwt(
+    returned_ui_token_object: ReturnedUITokenObject,
+    master_key: str,
+    expires_at: datetime | None = None,
+) -> str:
     """Encode a UI session cookie JWT with a bounded ``exp``.
 
     The single choke point every UI login path (SSO and username/password /login, /v2,
@@ -509,8 +534,15 @@ def encode_ui_session_jwt(returned_ui_token_object: ReturnedUITokenObject, maste
     place and cannot drift between paths. Without the ``exp`` the cookie is valid until the
     master key rotates, and the session-cookie readers that require a bounded lifetime
     (the MCP interactive sign-in) reject it.
+
+    ``expires_at`` is for a renewal, which writes the same instant to the session key's row.
     """
-    claims: Final = {**cast(dict, returned_ui_token_object), "exp": _ui_session_exp_timestamp()}
+    claims: Final = {
+        **cast(dict, returned_ui_token_object),
+        "exp": int((expires_at or ui_session_expiry()).timestamp()),
+        # The dashboard renews a session on activity once less than half of this is left.
+        SESSION_DURATION_CLAIM: duration_in_seconds(LITELLM_UI_SESSION_DURATION),
+    }
     return jwt.encode(claims, master_key, algorithm="HS256")
 
 
