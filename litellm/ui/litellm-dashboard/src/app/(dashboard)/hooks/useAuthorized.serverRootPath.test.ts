@@ -50,7 +50,7 @@ describe("useAuthorized under SERVER_ROOT_PATH", () => {
       },
       writable: true,
     });
-    document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
+    sessionStorage.removeItem("token");
   });
 
   afterEach(() => {

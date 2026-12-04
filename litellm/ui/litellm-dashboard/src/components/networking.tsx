@@ -90,6 +90,7 @@ import i18n from "@/i18n/i18n";
 import { toast } from "@/lib/toast";
 import { clearTokenCookies, getCookie, storeLoginToken } from "@/utils/cookieUtils";
 import { decodeToken } from "@/utils/jwtUtils";
+import { leaveSessionNotice } from "@/utils/sessionNotice";
 import { normalizeBackendPageUrlToUiOrigin } from "@/utils/returnUrlUtils";
 import { TagNewRequest, TagUpdateRequest, TagListResponse, TagInfoResponse } from "./tag_management/types";
 import { Team } from "./key_team_helpers/key_list";
@@ -137,6 +138,7 @@ import type {
 } from "@/app/(dashboard)/usage/_components/components/SubscriptionCost/types";
 import type { RoutingDecision } from "./logs/detail/RoutingDecisionCard";
 import {
+  ApiError,
   createApiClient,
   deriveErrorMessage,
   extractProxyErrorMessage,
@@ -438,14 +440,36 @@ export interface CredentialsResponse {
 
 let lastErrorTime = 0;
 
+/**
+ * Whether the server no longer knows the session key this tab holds. One user has one dashboard
+ * session, so the usual cause is the same account signing in somewhere else. The error text alone
+ * is not proof, since a request made with some other key (one being tried out, say) fails the same
+ * way, so the session key itself is checked before anyone is logged out.
+ */
+const UNKNOWN_KEY_ERRORS = ["Invalid API key provided", "Invalid proxy server token passed"];
+
+const sessionEndedElsewhere = async (errorString: string): Promise<boolean> => {
+  if (!UNKNOWN_KEY_ERRORS.some((message) => errorString.includes(message))) return false;
+  const sessionKey = decodeToken(getCookie("token"))?.key;
+  if (!sessionKey) return false;
+  try {
+    await sessionProbeClient.get(`/management/v1/users/me`, { accessToken: sessionKey });
+    return false;
+  } catch (error) {
+    return error instanceof ApiError && error.status === 401;
+  }
+};
+
 export const handleError = async (errorData: string | any) => {
   const currentTime = Date.now();
   if (currentTime - lastErrorTime > 60000) {
     // 60000 milliseconds = 60 seconds
     // Convert errorData to string if it isn't already
     const errorString = typeof errorData === "string" ? errorData : JSON.stringify(errorData);
-    if (errorString.includes("Authentication Error - Expired Key")) {
-      toast.info(i18n.t("networking.sessionExpired"));
+    const endedElsewhere = await sessionEndedElsewhere(errorString);
+    if (errorString.includes("Authentication Error - Expired Key") || endedElsewhere) {
+      toast.info(i18n.t(endedElsewhere ? "networking.sessionEndedElsewhere" : "networking.sessionExpired"));
+      if (endedElsewhere) leaveSessionNotice("endedElsewhere");
       lastErrorTime = currentTime;
       clearTokenCookies();
       const browserLocation = getWindowLocation();
@@ -538,6 +562,12 @@ export const apiClient = createApiClient({
   getBaseUrl: getProxyBaseUrl,
   getAuthHeaderName: getGlobalLitellmHeaderName,
   onError: handleError,
+});
+
+/** Has no onError: handleError uses it to check the session key, and must not call itself. */
+const sessionProbeClient = createApiClient({
+  getBaseUrl: getProxyBaseUrl,
+  getAuthHeaderName: getGlobalLitellmHeaderName,
 });
 
 const gatewayApiClient = createApiClient({
@@ -1602,6 +1632,19 @@ export const sessionLogoutCall = async (accessToken: string): Promise<{ message:
   return await apiClient.post(`/session/logout`, {
     accessToken,
     signal: AbortSignal.timeout(3000),
+  });
+};
+
+/**
+ * Slides the UI session (POST /session/refresh): the server pushes the session key's expiry out and
+ * returns the session JWT reissued with the matching exp. Rejects with an ApiError whose status
+ * tells a dead session (401) apart from a passing failure.
+ */
+export const sessionRefreshCall = async (accessToken: string, token: string): Promise<{ token: string }> => {
+  return await apiClient.post(`/session/refresh`, {
+    accessToken,
+    body: { token },
+    signal: AbortSignal.timeout(10000),
   });
 };
 

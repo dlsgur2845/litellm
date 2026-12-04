@@ -48,7 +48,7 @@ const signIn = (userRole: string) => {
   signedInRole = userRole;
   const claims = { key: "sk-health-test", user_id: "admin-1", user_role: userRole, exp: NOW.getTime() / 1000 + 3600 };
   const token = `${btoa(JSON.stringify({ alg: "none" }))}.${btoa(JSON.stringify(claims))}.test`;
-  document.cookie = `token=${token}; Path=/`;
+  sessionStorage.setItem("token", token);
 };
 
 const handleRequest = async (request: Request): Promise<Response> => {
@@ -137,7 +137,7 @@ afterEach(() => {
   testQueryClient.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
 });
 
 describe("deployment health icon", () => {

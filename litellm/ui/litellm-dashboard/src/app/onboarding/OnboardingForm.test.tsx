@@ -115,9 +115,10 @@ describe("OnboardingForm", () => {
     expect(screen.getByTestId("form-body")).toHaveAttribute("data-variant", "reset_password");
   });
 
-  it("should overwrite a prior admin sessionStorage token after successful claim", async () => {
+  it("should drop a prior session and send the new user to the login page after a successful claim", async () => {
     // Simulate the prior admin session that the inviter left behind in the same tab.
     sessionStorage.setItem("token", "ADMIN_SESSION_TOKEN");
+    vi.stubGlobal("location", { ...window.location, href: "http://localhost/ui/onboarding?invitation_id=inv-123" });
 
     mockUseOnboardingCredentials.mockReturnValue({
       data: { token: "fake-jwt-token" },
@@ -134,47 +135,24 @@ describe("OnboardingForm", () => {
       fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     });
 
-    // After signup the new user's token must replace the admin's sessionStorage entry,
-    // otherwise the HttpOnly-fallback path in getCookie() keeps returning the admin token.
-    expect(sessionStorage.getItem("token")).toBe("NEW_USER_TOKEN");
+    // Claiming an invite never signs anyone in: the tab holds no session afterwards, neither
+    // the inviter's nor one for the new user, who signs in with the password they just set.
+    expect(sessionStorage.getItem("token")).toBeNull();
+    expect(document.cookie).not.toContain("NEW_USER_TOKEN");
+    expect(window.location.href).toBe("/ui/login");
+
+    vi.unstubAllGlobals();
   });
 
-  it("should set the new token cookie at path=/ui after successful claim", async () => {
+  it("should show the claim error and keep the tab on the form when the claim fails", async () => {
+    vi.stubGlobal("location", { ...window.location, href: "http://localhost/ui/onboarding?invitation_id=inv-123" });
     mockUseOnboardingCredentials.mockReturnValue({
       data: { token: "fake-jwt-token" },
       isLoading: false,
       isError: false,
     });
     mockClaimToken.mockImplementation((_params, options) => {
-      options.onSuccess({ token: "NEW_USER_TOKEN" });
-    });
-
-    const cookieSpy = vi.spyOn(document, "cookie", "set");
-    render(<OnboardingForm variant="signup" />);
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
-    });
-
-    // The /ui path is what storeLoginToken writes to (and what LoginPage reads from);
-    // a cookie at path=/ alone leaves any pre-existing /ui-scoped admin cookie winning.
-    const newTokenCookieAtUiPath = cookieSpy.mock.calls.some(([value]) => {
-      const v = String(value);
-      return v.includes("token=NEW_USER_TOKEN") && v.includes("path=/ui");
-    });
-    expect(newTokenCookieAtUiPath).toBe(true);
-
-    cookieSpy.mockRestore();
-  });
-
-  it("should show claim error when claim response is missing final token", async () => {
-    mockUseOnboardingCredentials.mockReturnValue({
-      data: { token: "fake-jwt-token" },
-      isLoading: false,
-      isError: false,
-    });
-    mockClaimToken.mockImplementation((_params, options) => {
-      options.onSuccess({});
+      options.onError(new Error("Invitation link has already been used."));
     });
 
     render(<OnboardingForm variant="signup" />);
@@ -183,7 +161,9 @@ describe("OnboardingForm", () => {
       fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     });
 
-    expect(screen.getByTestId("claim-error")).toHaveTextContent("Failed to start session");
-    expect(document.cookie).not.toContain("fake-jwt-token");
+    expect(screen.getByTestId("claim-error")).toHaveTextContent("Invitation link has already been used.");
+    expect(window.location.href).toBe("http://localhost/ui/onboarding?invitation_id=inv-123");
+
+    vi.unstubAllGlobals();
   });
 });

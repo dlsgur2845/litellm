@@ -31,7 +31,10 @@ beforeEach(() => {
   requests.length = 0;
   failList = false;
   const encode = (value: object) => btoa(JSON.stringify(value)).replaceAll("=", "");
-  document.cookie = `token=${encode({ alg: "none" })}.${encode({ key: "sk-test", exp: Date.now() / 1000 + 3600 })}.test; Path=/`;
+  sessionStorage.setItem(
+    "token",
+    `${encode({ alg: "none" })}.${encode({ key: "sk-test", exp: Date.now() / 1000 + 3600 })}.test`,
+  );
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -64,7 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   testQueryClient.clear();
   vi.unstubAllGlobals();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
 });
 
 describe("CustomerMultiSelect", () => {

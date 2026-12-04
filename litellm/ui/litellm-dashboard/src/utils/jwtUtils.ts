@@ -1,10 +1,11 @@
 import { jwtDecode } from "jwt-decode";
+import { serverNowSeconds } from "./sessionClock";
 
 export function isJwtExpired(token: string): boolean {
   try {
     const decoded: any = jwtDecode(token);
     if (decoded && typeof decoded.exp === "number") {
-      return decoded.exp * 1000 <= Date.now();
+      return decoded.exp <= serverNowSeconds();
     }
     return false;
   } catch {

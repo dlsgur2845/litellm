@@ -188,7 +188,7 @@ beforeEach(() => {
   testQueryClient.clear();
   uiSettings.values = {};
   navigation.params = new URLSearchParams();
-  document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+  sessionStorage.removeItem("token");
   respondWithModels();
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 404 }));
   Object.defineProperty(window, "location", {
@@ -616,7 +616,7 @@ describe("PublicAiHub", () => {
 
   it.each(["missing", "expired"])("redirects a visitor with a %s session when sign-in is required", async (session) => {
     uiSettings.values = { require_auth_for_public_ai_hub: true };
-    if (session === "expired") document.cookie = `token=${tokenExpiringIn(-3600)}; path=/`;
+    if (session === "expired") sessionStorage.setItem("token", tokenExpiringIn(-3600));
     renderWithProviders(<PublicAiHub accessToken={null} />);
 
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith(expect.stringContaining("login")));
@@ -624,7 +624,7 @@ describe("PublicAiHub", () => {
 
   it("keeps a signed-in visitor on the hub when the admin requires sign-in", async () => {
     uiSettings.values = { require_auth_for_public_ai_hub: true };
-    document.cookie = `token=${tokenExpiringIn(3600)}; path=/`;
+    sessionStorage.setItem("token", tokenExpiringIn(3600));
     renderWithProviders(<PublicAiHub accessToken={null} />);
 
     expect(await screen.findByRole("link", { name: /claude-sonnet-4-5/ })).toBeInTheDocument();

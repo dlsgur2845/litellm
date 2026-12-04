@@ -1,8 +1,24 @@
 /**
- * Utility functions for managing cookies
+ * Utility functions for managing cookies and the dashboard session token.
+ *
+ * The session token is kept in sessionStorage only and never in a cookie: it ends with its browser
+ * tab and is never sent implicitly with a request. "token" is therefore special-cased in the
+ * readers below, and the server sets no token cookie either.
  */
 
 import { clearAllMcpTokens } from "./mcpTokenStore";
+import { recordClockSkew } from "./sessionClock";
+
+const SESSION_TOKEN_KEY = "token";
+
+function readSessionToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return sessionStorage.getItem(SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Returns the cookie path for the UI.
@@ -22,7 +38,8 @@ function getUiCookiePath(): string {
 }
 
 /**
- * Clears the token cookie from both root and /ui paths
+ * Clears the session token, and any token cookie an older build or another deployment on this
+ * domain left behind, from both root and /ui paths
  */
 export function clearTokenCookies() {
   if (typeof window === "undefined" || typeof document === "undefined") {
@@ -73,48 +90,28 @@ export function clearTokenCookies() {
 }
 
 /**
- * Stores the login token so the UI can read it even when a reverse proxy
- * (e.g. nginx-ingress) adds HttpOnly to the server-set cookie.
- *
- * Strategy:
- *  1. Set a JS-accessible cookie at path "/ui". Because nginx only modifies
- *     server-set Set-Cookie headers, a cookie created via document.cookie will
- *     never carry HttpOnly. Using path "/ui" avoids colliding with the
- *     server-set HttpOnly cookie at path "/".
- *  2. Also store in sessionStorage as a secondary fallback.
+ * Stores a session token the server issued just now (sign-in, renewal) in sessionStorage, and
+ * measures this browser's clock against the server's from it.
  */
 export function storeLoginToken(token: string) {
   if (typeof window === "undefined") return;
   if (!token || !token.trim()) return;
 
-  // 1. JS-accessible cookie at /ui — survives same-tab navigations and
-  //    is readable by getCookie() via document.cookie.
   try {
-    const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    const cookiePath = getUiCookiePath();
-    document.cookie = `token=${encodeURIComponent(token)}; path=${cookiePath}; SameSite=Lax${secure}`;
-  } catch {
-    // cookie setting may fail in restrictive environments
-  }
-
-  // 2. sessionStorage backup
-  try {
-    sessionStorage.setItem("token", token);
+    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
   } catch {
     // sessionStorage may be unavailable (e.g. private browsing quota exceeded)
+    return;
   }
+  recordClockSkew(token);
 }
 
 /**
- * Reads a cookie value directly from document.cookie with no fallback.
- *
- * Use this in flows that decide whether to redirect on the basis of "is the user
- * still authenticated?". sessionStorage is per-origin and survives a logout
- * triggered from a different origin (e.g. dev UI on :3000 cannot reach
- * sessionStorage on the proxy origin :4000), which produces an infinite
- * logout/login redirect.
+ * Reads a cookie value directly from document.cookie. The session token is the exception: it
+ * lives in sessionStorage, so "token" is read from there.
  */
 export function getCookieFromDocument(name: string) {
+  if (name === SESSION_TOKEN_KEY) return readSessionToken();
   if (typeof document === "undefined") return null;
   const row = document.cookie.split("; ").find((r) => r.startsWith(name + "="));
   if (!row) return null;
@@ -132,16 +129,5 @@ export function getCookieFromDocument(name: string) {
  * @returns The cookie value or null if not found
  */
 export function getCookie(name: string) {
-  const fromCookie = getCookieFromDocument(name);
-  if (fromCookie !== null) return fromCookie;
-  // Fallback to sessionStorage — covers the case where a reverse proxy
-  // added HttpOnly to the server-set cookie, making it invisible to JS.
-  if (name === "token" && typeof window !== "undefined") {
-    try {
-      return sessionStorage.getItem(name);
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return getCookieFromDocument(name);
 }

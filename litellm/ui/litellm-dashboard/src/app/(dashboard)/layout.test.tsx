@@ -288,7 +288,7 @@ describe("(dashboard) Layout", () => {
     };
 
     afterEach(() => {
-      document.cookie = "token=; Max-Age=0; Path=/";
+      sessionStorage.removeItem("token");
       document.cookie = "litellm_return_url=; Max-Age=0; Path=/";
     });
 
@@ -299,7 +299,7 @@ describe("(dashboard) Layout", () => {
         login_method: "username_password",
         password_reset_required: true,
       };
-      document.cookie = `token=${sessionCookie(flaggedClaims)}; Path=/`;
+      sessionStorage.setItem("token", sessionCookie(flaggedClaims));
 
       render(
         <AuthProvider>
@@ -315,11 +315,14 @@ describe("(dashboard) Layout", () => {
     });
 
     it("does not reroute an unflagged session", async () => {
-      document.cookie = `token=${sessionCookie({
-        user_id: "normal-user",
-        key: "sk-session",
-        login_method: "username_password",
-      })}; Path=/`;
+      sessionStorage.setItem(
+        "token",
+        sessionCookie({
+          user_id: "normal-user",
+          key: "sk-session",
+          login_method: "username_password",
+        }),
+      );
 
       render(
         <AuthProvider>
@@ -338,7 +341,10 @@ describe("(dashboard) Layout", () => {
     it("shows the loading screen instead of the shell until the current user resolves", async () => {
       let resolveCurrentUser!: (response: Response) => void;
       currentUserReply = () => new Promise((resolve) => (resolveCurrentUser = resolve));
-      document.cookie = `token=${sessionCookie({ user_id: "normal-user", key: "sk-pending-session", user_role: "proxy_admin" })}; Path=/`;
+      sessionStorage.setItem(
+        "token",
+        sessionCookie({ user_id: "normal-user", key: "sk-pending-session", user_role: "proxy_admin" }),
+      );
 
       render(
         <AuthProvider>
@@ -372,7 +378,7 @@ describe("(dashboard) Layout", () => {
         writable: true,
       });
       currentUserReply = async () => Response.json({ detail: "rejected" }, { status: 401 });
-      document.cookie = `token=${sessionCookie({ user_id: "gone-user", key: "sk-rejected-session" })}; Path=/`;
+      sessionStorage.setItem("token", sessionCookie({ user_id: "gone-user", key: "sk-rejected-session" }));
 
       try {
         render(
@@ -387,7 +393,7 @@ describe("(dashboard) Layout", () => {
         await waitFor(() => expect(locationReplace).toHaveBeenCalledWith(expect.stringContaining("/login")), {
           timeout: 4000,
         });
-        expect(document.cookie).not.toContain("token=");
+        expect(sessionStorage.getItem("token")).toBeNull();
         expect(document.cookie).toContain("litellm_return_url=");
         expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
         expect(screen.queryByTestId("page-content")).not.toBeInTheDocument();
@@ -406,7 +412,7 @@ describe("(dashboard) Layout", () => {
       });
       searchParamsValue = new URLSearchParams("invitation_id=abc123");
       currentUserReply = async () => Response.json({ detail: "rejected" }, { status: 401 });
-      document.cookie = `token=${sessionCookie({ user_id: "invited-user", key: "sk-invited-session" })}; Path=/`;
+      sessionStorage.setItem("token", sessionCookie({ user_id: "invited-user", key: "sk-invited-session" }));
 
       try {
         render(
@@ -423,7 +429,7 @@ describe("(dashboard) Layout", () => {
           expect(replaceMock).toHaveBeenCalledWith(expect.stringContaining("/onboarding?invitation_id=abc123")),
         );
         expect(locationReplace).not.toHaveBeenCalled();
-        expect(document.cookie).toContain("token=");
+        expect(sessionStorage.getItem("token")).not.toBeNull();
       } finally {
         Object.defineProperty(window, "location", { value: originalLocation, writable: true });
       }

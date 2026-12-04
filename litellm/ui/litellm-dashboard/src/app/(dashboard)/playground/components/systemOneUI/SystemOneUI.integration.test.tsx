@@ -109,7 +109,7 @@ describe("SystemOneUI integration", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     sessionStorage.clear();
-    document.cookie = "token=; path=/; max-age=0";
+    sessionStorage.removeItem("token");
   });
 
   it("starts empty with one blank question and loads examples from the menu", async () => {
@@ -513,7 +513,7 @@ describe("SystemOneUI integration", () => {
   });
 
   it("keeps the admin signed in when a typed virtual key has expired", async () => {
-    document.cookie = "token=ui-session; path=/";
+    sessionStorage.setItem("token", "ui-session");
     mockModelLookup.mockResolvedValue(EXPIRED_KEY_RESPONSE);
     await renderPopulated(<SystemOneUI accessToken={null} disabledPersonalKeyCreation />);
 
@@ -523,7 +523,7 @@ describe("SystemOneUI integration", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(document.cookie).toContain("token=ui-session");
+    expect(sessionStorage.getItem("token")).toBe("ui-session");
     expect(screen.getByRole("combobox", { name: "Decision endpoint" })).toHaveTextContent("/v1/systemone");
   });
 

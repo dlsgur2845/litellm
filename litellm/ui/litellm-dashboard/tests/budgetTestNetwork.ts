@@ -3,7 +3,7 @@ import { vi } from "vitest";
 
 export function budgetTestNetwork(path: "/budget/new" | "/budget/update") {
   const claims = btoa(JSON.stringify({ key: "budget-test-token", exp: Math.floor(Date.now() / 1000) + 3600 }));
-  document.cookie = `token=e30.${claims}.test; path=/`;
+  sessionStorage.setItem("token", `e30.${claims}.test`);
   const write = vi.fn<(body: unknown) => void>();
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {

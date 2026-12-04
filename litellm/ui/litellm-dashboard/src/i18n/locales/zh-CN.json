@@ -8868,6 +8868,7 @@
     }
   },
   "login": {
+    "sessionEndedElsewhere": "此账号已在其他位置登录，您已被退出登录。",
     "schema": {
       "usernameRequired": "请输入用户名",
       "passwordRequired": "请输入密码"
@@ -8913,7 +8914,6 @@
     },
     "form": {
       "errors": {
-        "sessionFailed": "无法建立会话，请重试。",
         "submitFailed": "提交失败，请重试。"
       }
     },
@@ -9420,6 +9420,7 @@
     "mcpToolsParseFailed": "解析 MCP 工具响应失败",
     "mcpToolsListFailed": "获取 MCP 工具列表失败：{{status}} {{statusText}}",
     "sessionExpired": "UI 会话已过期，正在退出登录。",
+    "sessionEndedElsewhere": "此账号已在其他位置登录。正在退出。",
     "modelCreated": "模型 {{modelName}} 创建成功",
     "noModelsExist": "尚无模型，请点击“添加模型”开始。",
     "keyInfoFetchFailed": "获取密钥信息失败：{{error}}",
@@ -21446,6 +21447,17 @@
       "infrastructure": "集中管理，运行于您的基础设施",
       "findProblems": "找到需要修复的问题",
       "nextRun": "为下次运行提供洞察"
+    }
+  },
+  "sessionTimer": {
+    "remaining": "{{time}} 后退出登录",
+    "remainingLabel": "会话将在 {{time}} 后结束",
+    "extend": "延长会话",
+    "cooldown": "请等待 10 秒后再延长",
+    "warning": {
+      "title": "会话即将过期",
+      "description": "您将在 {{time}} 后退出登录。延长会话以继续操作。",
+      "logout": "退出登录"
     }
   }
 }

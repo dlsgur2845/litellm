@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { clearTokenCookies, getCookie, storeLoginToken } from "./cookieUtils";
+import { clearTokenCookies, getCookie, getCookieFromDocument, storeLoginToken } from "./cookieUtils";
 import { getToken, setToken } from "./mcpTokenStore";
+import { clockSkewSeconds, serverNowSeconds } from "./sessionClock";
+
+const base64Url = (value: object) =>
+  btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const sessionJwt = (claims: object) => `${base64Url({ alg: "HS256", typ: "JWT" })}.${base64Url(claims)}.signature`;
 
 describe("cookieUtils", () => {
   beforeEach(() => {
@@ -15,12 +20,12 @@ describe("cookieUtils", () => {
   });
 
   describe("clearTokenCookies", () => {
-    it("should clear token cookie from root path", () => {
+    it("should expire a token cookie left behind at the root path", () => {
       document.cookie = "token=test-token-value; path=/";
-      expect(getCookie("token")).toBe("test-token-value");
+      expect(document.cookie).toContain("token=test-token-value");
 
       clearTokenCookies();
-      expect(getCookie("token")).toBeNull();
+      expect(document.cookie).not.toContain("token=");
     });
 
     it("should clear MCP session tokens on logout", () => {
@@ -168,75 +173,66 @@ describe("cookieUtils", () => {
       expect(sessionStorage.getItem("token")).toBeNull();
     });
 
-    it("should set a JS-accessible cookie at /ui path", () => {
+    it("should never write the token to a cookie", () => {
       const cookieSpy = vi.spyOn(document, "cookie", "set");
+
       storeLoginToken("my-jwt-token");
-      expect(cookieSpy).toHaveBeenCalledWith(expect.stringContaining("path=/ui"));
+
+      expect(cookieSpy).not.toHaveBeenCalled();
+      expect(document.cookie).not.toContain("my-jwt-token");
       vi.restoreAllMocks();
     });
 
-    it("should write the cookie with Secure on an https page", () => {
-      vi.stubGlobal("location", { ...window.location, protocol: "https:" });
-      const cookieSpy = vi.spyOn(document, "cookie", "set");
+    it("should measure the browser clock against the server from a freshly issued token", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:10:00Z"));
+      // Issued at 00:07:30 on the server's clock: this browser runs 150 seconds ahead.
+      const issuedAt = Date.parse("2026-01-01T00:07:30Z") / 1000;
 
-      storeLoginToken("https-jwt");
+      storeLoginToken(sessionJwt({ exp: issuedAt + 1200, session_duration_seconds: 1200 }));
 
-      expect(cookieSpy).toHaveBeenCalledWith(expect.stringMatching(/^token=https-jwt; .*; Secure$/));
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
-    });
-
-    it("should write the cookie without Secure on an http page", () => {
-      vi.stubGlobal("location", { ...window.location, protocol: "http:" });
-      const cookieSpy = vi.spyOn(document, "cookie", "set");
-
-      storeLoginToken("http-jwt");
-
-      expect(cookieSpy).toHaveBeenCalledWith(expect.stringMatching(/^token=http-jwt; /));
-      expect(cookieSpy).not.toHaveBeenCalledWith(expect.stringContaining("Secure"));
-      vi.unstubAllGlobals();
-      vi.restoreAllMocks();
+      expect(clockSkewSeconds()).toBe(150);
+      expect(serverNowSeconds()).toBe(issuedAt);
+      vi.useRealTimers();
     });
   });
 
   describe("getCookie", () => {
     it("should return cookie value when it exists", () => {
-      document.cookie = "token=my-test-token; path=/";
-      expect(getCookie("token")).toBe("my-test-token");
+      document.cookie = "sidebar=open; path=/";
+      expect(getCookie("sidebar")).toBe("open");
     });
 
     it("should return null when cookie does not exist", () => {
       expect(getCookie("nonexistent")).toBeNull();
     });
 
-    it("should handle JWT tokens with special characters", () => {
-      const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoidGVzdCJ9.signature";
-      document.cookie = `token=${jwt}; path=/`;
-      expect(getCookie("token")).toBe(jwt);
-    });
-
     it("should return only the specified cookie", () => {
-      document.cookie = "token=token-value; path=/";
+      document.cookie = "first=first-value; path=/";
       document.cookie = "other=other-value; path=/";
 
-      expect(getCookie("token")).toBe("token-value");
+      expect(getCookie("first")).toBe("first-value");
       expect(getCookie("other")).toBe("other-value");
     });
 
     it("should handle values containing '=' characters", () => {
-      document.cookie = "token=abc=def=ghi; path=/";
-      expect(getCookie("token")).toBe("abc=def=ghi");
+      document.cookie = "state=abc=def=ghi; path=/";
+      expect(getCookie("state")).toBe("abc=def=ghi");
     });
 
-    it("should fall back to sessionStorage when cookie is not found", () => {
+    it("should read the session token from sessionStorage", () => {
       sessionStorage.setItem("token", "session-stored-jwt");
       expect(getCookie("token")).toBe("session-stored-jwt");
+      expect(getCookieFromDocument("token")).toBe("session-stored-jwt");
     });
 
-    it("should prefer cookie over sessionStorage", () => {
+    it("should ignore a token cookie, with or without a token in sessionStorage", () => {
       document.cookie = "token=cookie-value; path=/";
+      expect(getCookie("token")).toBeNull();
+      expect(getCookieFromDocument("token")).toBeNull();
+
       sessionStorage.setItem("token", "session-value");
-      expect(getCookie("token")).toBe("cookie-value");
+      expect(getCookie("token")).toBe("session-value");
     });
 
     it("should not fall back to sessionStorage for non-token keys", () => {

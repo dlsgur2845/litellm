@@ -151,7 +151,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   testQueryClient.clear();
   const claims = { key: "sk-test", user_id: "admin", user_role: "proxy_admin", exp: NOW.getTime() / 1000 + 3600 };
-  document.cookie = `token=${btoa("{}")}.${btoa(JSON.stringify(claims))}.test; Path=/`;
+  sessionStorage.setItem("token", `${btoa("{}")}.${btoa(JSON.stringify(claims))}.test`);
   mockCustomerApi();
   vi.stubGlobal("requestIdleCallback", (callback: IdleRequestCallback) =>
     window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 50 }), 0),
@@ -161,7 +161,7 @@ afterEach(() => {
   testQueryClient.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
 });
 
 const customerLinks = () => within(screen.getByRole("table", { name: "Customer organizations" })).getAllByRole("link");

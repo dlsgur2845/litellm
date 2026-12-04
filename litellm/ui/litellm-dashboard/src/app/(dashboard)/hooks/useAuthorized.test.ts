@@ -114,7 +114,7 @@ const createJwt = (payload: Record<string, unknown>) => {
 };
 
 const clearCookie = () => {
-  document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
+  sessionStorage.removeItem("token");
 };
 
 describe("useAuthorized", () => {
@@ -176,7 +176,7 @@ describe("useAuthorized", () => {
     serveCurrentUser({ user_id: "user-1", user_email: "user@example.com", user_role: "proxy_admin" });
 
     const token = createJwt(decodedPayload);
-    document.cookie = `token=${token}; path=/;`;
+    sessionStorage.setItem("token", token);
 
     const { result } = renderHook(() => useAuthorized(), { wrapper });
 
@@ -221,7 +221,7 @@ describe("useAuthorized", () => {
     decodeTokenMock.mockReturnValue(decodedPayload);
     checkTokenValidityMock.mockReturnValue(true);
     serveCurrentUser({ user_id: "user-3", user_email: null, user_role: "internal_user" });
-    document.cookie = `token=${createJwt(decodedPayload)}; path=/;`;
+    sessionStorage.setItem("token", createJwt(decodedPayload));
 
     const { result } = renderHook(() => useAuthorized(), { wrapper });
 
@@ -262,7 +262,7 @@ describe("useAuthorized", () => {
     });
 
     const token = createJwt(decodedPayload);
-    document.cookie = `token=${token}; path=/;`;
+    sessionStorage.setItem("token", token);
 
     const { result } = renderHook(() => useAuthorized(), { wrapper });
 
@@ -289,7 +289,7 @@ describe("useAuthorized", () => {
     decodeTokenMock.mockReturnValue(null);
     checkTokenValidityMock.mockReturnValue(false);
 
-    document.cookie = "token=invalid-token; path=/;";
+    sessionStorage.setItem("token", "invalid-token");
 
     const { result } = renderHook(() => useAuthorized(), { wrapper });
 
@@ -327,7 +327,7 @@ describe("useAuthorized", () => {
     serveCurrentUser({ user_id: "user-1", user_email: "user@example.com", user_role: "proxy_admin" });
 
     const token = createJwt(decodedPayload);
-    document.cookie = `token=${token}; path=/;`;
+    sessionStorage.setItem("token", token);
 
     const { result } = renderHook(() => useAuthorized(), { wrapper });
 
@@ -381,7 +381,7 @@ describe("useAuthorized", () => {
     checkTokenValidityMock.mockReturnValue(false);
 
     const token = createJwt(decodedPayload);
-    document.cookie = `token=${token}; path=/;`;
+    sessionStorage.setItem("token", token);
 
     renderHook(() => useAuthorized(), { wrapper });
 
@@ -407,7 +407,7 @@ describe("useAuthorized", () => {
       decodeTokenMock.mockReturnValue(claims);
       checkTokenValidityMock.mockReturnValue(true);
       const token = createJwt(claims);
-      document.cookie = `token=${token}; path=/;`;
+      sessionStorage.setItem("token", token);
       return token;
     };
 

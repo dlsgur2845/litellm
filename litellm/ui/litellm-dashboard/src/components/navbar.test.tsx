@@ -21,6 +21,8 @@ vi.mock("@/app/(dashboard)/hooks/useDisableBouncingIcon", () => ({
   useDisableBouncingIcon: () => false,
 }));
 
+vi.mock("./Navbar/SessionTimer/SessionTimer", () => ({ SessionTimer: () => null }));
+
 vi.mock("./Navbar/BlogDropdown/BlogDropdown", () => ({
   BlogDropdown: () => <div data-testid="blog-dropdown">Blog</div>,
 }));

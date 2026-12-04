@@ -173,14 +173,15 @@ function PageUnderTest() {
  * --------------------------- */
 
 function setCookie(raw: string) {
-  // JSDOM allows simple string assignment to document.cookie
-  document.cookie = raw;
+  // The session token lives in sessionStorage, never in a cookie.
+  const [name, ...value] = raw.split("=");
+  sessionStorage.setItem(name, value.join("="));
 }
 
 function clearAllCookies() {
   // JSDOM doesn't give an API to clear; overwrite with empty string
   // plus ensure we wipe known names used by this app.
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
 }
 
 const originalLocation = window.location;

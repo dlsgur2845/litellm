@@ -206,6 +206,47 @@ describe("LoginPage", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  describe("after the dashboard logged the user out because the account signed in elsewhere", () => {
+    const NOTICE = "You were logged out because this account signed in somewhere else.";
+    const renderSignedOutLoginPage = async () => {
+      (useUIConfig as ReturnType<typeof vi.fn>).mockReturnValue({
+        data: { auto_redirect_to_sso: false, server_root_path: "/", proxy_base_url: null, sso_configured: false },
+        isLoading: false,
+      });
+      (getCookieFromDocument as ReturnType<typeof vi.fn>).mockReturnValue(null);
+      const view = render(
+        <QueryClientProvider client={createQueryClient()}>
+          <LoginPage />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Login" })).toBeInTheDocument();
+      });
+      return view;
+    };
+
+    afterEach(() => {
+      sessionStorage.clear();
+    });
+
+    it("says why, once", async () => {
+      sessionStorage.setItem("litellm_session_notice", "endedElsewhere");
+
+      const first = await renderSignedOutLoginPage();
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+      first.unmount();
+      await renderSignedOutLoginPage();
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+    });
+
+    it("says nothing on an ordinary visit", async () => {
+      await renderSignedOutLoginPage();
+
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+    });
+  });
+
   it("should send user to dashboard when jwt is valid even if auto_redirect_to_sso is true", async () => {
     const validToken = "valid-token";
     (useUIConfig as ReturnType<typeof vi.fn>).mockReturnValue({

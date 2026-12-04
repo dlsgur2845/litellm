@@ -92,12 +92,12 @@ beforeEach(() => {
   testQueryClient.clear();
   localStorage.clear();
   const token = `${btoa("{}")}.${btoa(JSON.stringify({ key: "test-token", premium_user: true }))}.test`;
-  document.cookie = `token=${token}; path=/`;
+  sessionStorage.setItem("token", token);
 });
 
 afterEach(() => {
   testQueryClient.clear();
-  document.cookie = "token=; Max-Age=0; path=/";
+  sessionStorage.removeItem("token");
   vi.unstubAllGlobals();
 });
 

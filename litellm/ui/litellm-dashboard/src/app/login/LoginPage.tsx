@@ -24,6 +24,7 @@ import { clearTokenCookies, getCookieFromDocument } from "@/utils/cookieUtils";
 import { isJwtExpired } from "@/utils/jwtUtils";
 import { consumeReturnUrl, getLoginUrl, getReturnUrl, isValidReturnUrl } from "@/utils/returnUrlUtils";
 import { navigateToUiPage } from "@/utils/uiNavigation";
+import { takeSessionNotice, type SessionNotice } from "@/utils/sessionNotice";
 import { CircleAlert, Info, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -99,6 +100,7 @@ function LoginPageContent() {
   const loginMutation = useLogin();
   const { workers, selectWorker } = useWorker();
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [sessionNotice] = useState<SessionNotice | null>(takeSessionNotice);
   const workerFieldId = useId();
   const form = useZodForm(loginSchema, { defaultValues: { username: "", password: "" } });
 
@@ -274,6 +276,13 @@ function LoginPageContent() {
                       />
                     </p>
                   </AlertDescription>
+                </Alert>
+              )}
+
+              {sessionNotice === "endedElsewhere" && !error && (
+                <Alert variant="warning">
+                  <TriangleAlert />
+                  <AlertTitle>{t("login.sessionEndedElsewhere")}</AlertTitle>
                 </Alert>
               )}
 

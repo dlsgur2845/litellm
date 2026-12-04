@@ -56,6 +56,83 @@ describe("networking - expired session handling", () => {
     expect(clearTokenCookies).not.toHaveBeenCalled();
   });
 
+  describe("when a request fails because its key is unknown to the server", () => {
+    // Both texts the proxy answers a key it does not know with, as observed against a live proxy.
+    const REJECTED_KEY_ERRORS = [
+      "Authentication Error, Invalid API key provided.",
+      "Authentication Error, Invalid proxy server token passed. Received API Key = sk-...abcd. Unable to find token in cache or `LiteLLM_VerificationTokenTable`",
+    ];
+    const REJECTED_KEY_ERROR = REJECTED_KEY_ERRORS[0];
+    const base64Url = (value: object) =>
+      btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const sessionToken = `${base64Url({ alg: "HS256" })}.${base64Url({ key: "sk-session" })}.signature`;
+
+    const holdSession = async (token: string | null) => {
+      const cookieUtils = await import("@/utils/cookieUtils");
+      vi.mocked(cookieUtils.getCookie).mockReturnValue(token);
+      return cookieUtils.clearTokenCookies;
+    };
+    const leftNotices = () => {
+      const setItem = vi.fn();
+      vi.stubGlobal("sessionStorage", { setItem, getItem: () => null, removeItem: vi.fn() });
+      return setItem;
+    };
+    const serverAnswersSessionKeyWith = (status: number) => {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ user_id: "u-1" }), { status }));
+      global.fetch = fetchMock as typeof fetch;
+      return fetchMock;
+    };
+
+    it.each(REJECTED_KEY_ERRORS)(
+      "logs out when the server also rejects the session key this tab holds: %s",
+      async (error) => {
+        const handleError = await loadFreshHandleError();
+        const clearCookies = await holdSession(sessionToken);
+        const fetchMock = serverAnswersSessionKeyWith(401);
+        const notices = leftNotices();
+        const location = stubLocation("/ui/api-keys/", "", "");
+
+        await handleError(error);
+
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringContaining("/management/v1/users/me"),
+          expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer sk-session" }) }),
+        );
+        expect(clearCookies).toHaveBeenCalledOnce();
+        expect(location.href).toBe("/ui/api-keys/");
+        // The reload wipes the toast, so the reason is left for the login page to show.
+        expect(notices).toHaveBeenCalledWith("litellm_session_notice", "endedElsewhere");
+      },
+    );
+
+    it("keeps the session when the server still accepts the session key", async () => {
+      const handleError = await loadFreshHandleError();
+      const clearCookies = await holdSession(sessionToken);
+      serverAnswersSessionKeyWith(200);
+      const notices = leftNotices();
+      const location = stubLocation("/ui/api-keys/", "", "");
+
+      await handleError(REJECTED_KEY_ERROR);
+
+      expect(clearCookies).not.toHaveBeenCalled();
+      expect(location.href).toBe("");
+      expect(notices).not.toHaveBeenCalled();
+    });
+
+    it("does nothing when the tab holds no session", async () => {
+      const handleError = await loadFreshHandleError();
+      const clearCookies = await holdSession(null);
+      const fetchMock = serverAnswersSessionKeyWith(401);
+      const location = stubLocation("/ui/login/", "", "");
+
+      await handleError(REJECTED_KEY_ERROR);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(clearCookies).not.toHaveBeenCalled();
+      expect(location.href).toBe("");
+    });
+  });
+
   it("should surface backend detail error when updateSSOSettings fails", async () => {
     expect.hasAssertions();
 

@@ -9138,6 +9138,7 @@
     }
   },
   "login": {
+    "sessionEndedElsewhere": "You were logged out because this account signed in somewhere else.",
     "schema": {
       "usernameRequired": "Please enter your username",
       "passwordRequired": "Please enter your password"
@@ -9183,7 +9184,6 @@
     },
     "form": {
       "errors": {
-        "sessionFailed": "Failed to start session. Please try again.",
         "submitFailed": "Failed to submit. Please try again."
       }
     },
@@ -9690,6 +9690,7 @@
     "mcpToolsParseFailed": "Failed to parse MCP tools response",
     "mcpToolsListFailed": "MCP tools list failed: {{status}} {{statusText}}",
     "sessionExpired": "UI Session Expired. Logging out.",
+    "sessionEndedElsewhere": "This account signed in somewhere else. Logging out.",
     "modelCreated": "Model {{modelName}} created successfully",
     "noModelsExist": "No Models Exist. Click Add Model to get started.",
     "keyInfoFetchFailed": "Failed to fetch key info - {{error}}",
@@ -21771,6 +21772,17 @@
       "infrastructure": "One place, your infrastructure",
       "findProblems": "Find what needs fixing",
       "nextRun": "Insights for the next run"
+    }
+  },
+  "sessionTimer": {
+    "remaining": "Logs out in {{time}}",
+    "remainingLabel": "Session ends in {{time}}",
+    "extend": "Extend session",
+    "cooldown": "Please wait 10 seconds before extending again",
+    "warning": {
+      "title": "Session expiring",
+      "description": "You will be logged out in {{time}}. Extend your session to keep working.",
+      "logout": "Log out"
     }
   }
 }

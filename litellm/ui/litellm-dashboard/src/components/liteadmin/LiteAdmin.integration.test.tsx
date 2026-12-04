@@ -87,7 +87,7 @@ function session(
     exp: Date.now() / 1000 + 3600,
   };
   const token = `${encode({ alg: "none" })}.${encode(claims)}.test`;
-  document.cookie = `token=${token}; Path=/`;
+  sessionStorage.setItem("token", token);
   signedInUser = { user_id: user, user_role: role };
   return token;
 }
@@ -256,7 +256,7 @@ beforeEach(() => {
 
 afterEach(() => {
   toast.dismiss();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
   vi.stubGlobal("crypto", browserCrypto);
 });
 
@@ -449,7 +449,7 @@ describe("Aria Agent in the gateway", () => {
   });
 
   it("keeps Aria unavailable without a signed-in session", async () => {
-    document.cookie = "token=; Max-Age=0; Path=/";
+    sessionStorage.removeItem("token");
     const requests = gateway([]);
     const { client } = renderWidget();
     await screen.findByText("Session ready");

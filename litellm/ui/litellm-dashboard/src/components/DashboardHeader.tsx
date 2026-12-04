@@ -8,6 +8,7 @@ import { getBreadcrumb } from "@/components/LeftNav";
 import { CommandPaletteTrigger } from "@/components/CommandPalette/CommandPaletteTrigger";
 import { DashboardCommunityLinks } from "@/components/Navbar/DashboardResources";
 import { NotificationsBell } from "@/components/Navbar/NotificationsBell/NotificationsBell";
+import { SessionTimer } from "@/components/Navbar/SessionTimer/SessionTimer";
 import WorkerDropdown from "@/components/Navbar/WorkerDropdown/WorkerDropdown";
 import { useWorker } from "@/hooks/useWorker";
 import { clearTokenCookies } from "@/utils/cookieUtils";
@@ -64,6 +65,7 @@ export function DashboardHeader({
           <DashboardCommunityLinks
             className={showWorkerSelector ? "hidden @min-[840px]:flex" : "hidden @min-[400px]:flex"}
           />
+          <SessionTimer />
           <ThemeToggle />
           {deploymentHealth}
           <NotificationsBell accessToken={accessToken} deploymentHealthLink={deploymentHealthLink} />

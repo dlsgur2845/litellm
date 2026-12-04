@@ -82,7 +82,7 @@ function sessionCookie() {
     auth_header_name: "X-Gateway-Session",
     exp: Date.now() / 1000 + 3600,
   };
-  document.cookie = `token=${encode({ alg: "none" })}.${encode(claims)}.test; Path=/`;
+  sessionStorage.setItem("token", `${encode({ alg: "none" })}.${encode(claims)}.test`);
 }
 
 function renderPalette() {
@@ -135,7 +135,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   testQueryClient.clear();
   vi.unstubAllGlobals();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
 });
 
 describe("CommandPalette integration", () => {

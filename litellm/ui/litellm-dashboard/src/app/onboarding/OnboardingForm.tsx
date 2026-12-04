@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { jwtDecode } from "jwt-decode";
 import { useOnboardingCredentials, useClaimOnboardingToken } from "@/app/(dashboard)/hooks/onboarding/useOnboarding";
 import { getProxyBaseUrl, getUiPageUrl } from "@/components/networking";
-import { clearTokenCookies, storeLoginToken } from "@/utils/cookieUtils";
+import { clearTokenCookies } from "@/utils/cookieUtils";
 import { OnboardingLoadingView } from "./OnboardingLoadingView";
 import { OnboardingErrorView } from "./OnboardingErrorView";
 import { OnboardingFormBody } from "./OnboardingFormBody";
@@ -41,21 +41,12 @@ export function OnboardingForm({ variant }: OnboardingFormProps) {
     claimToken(
       { accessToken, inviteId, userId, password: formValues.password },
       {
-        onSuccess: (data: { token?: string }) => {
-          if (!data?.token) {
-            setClaimError(t("onboarding.form.errors.sessionFailed"));
-            return;
-          }
-          // Invite signup is a principal-change boundary — the prior admin's
-          // cookies/sessionStorage must be invalidated before the new user's
-          // session is established, otherwise getCookie() can fall back to
-          // the inviter's token.
+        onSuccess: () => {
+          // Claiming an invite does not sign the new user in: any session this tab still holds
+          // (the inviting admin's, say) is dropped and they sign in with the password they just set.
           clearTokenCookies();
-          storeLoginToken(data.token);
           const proxyBaseUrl = getProxyBaseUrl();
-          window.location.href = getUiPageUrl(
-            proxyBaseUrl ? `${proxyBaseUrl}/ui/?login=success` : "/ui/?login=success",
-          );
+          window.location.href = getUiPageUrl(proxyBaseUrl ? `${proxyBaseUrl}/ui/login` : "/ui/login");
         },
         onError: (error: Error) => {
           setClaimError(error.message || t("onboarding.form.errors.submitFailed"));

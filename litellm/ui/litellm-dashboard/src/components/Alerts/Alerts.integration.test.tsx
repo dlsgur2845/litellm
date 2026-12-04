@@ -154,7 +154,10 @@ describe("Alerts", () => {
     role = "proxy_admin";
     cacheIncidents = [];
     cacheNextCursor = null;
-    document.cookie = `token=${btoa(JSON.stringify({ alg: "none" }))}.${btoa(JSON.stringify({ key: "example-session", exp: 4102444800 }))}.example; path=/`;
+    sessionStorage.setItem(
+      "token",
+      `${btoa(JSON.stringify({ alg: "none" }))}.${btoa(JSON.stringify({ key: "example-session", exp: 4102444800 }))}.example`,
+    );
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const url = new URL(request.url);
@@ -191,7 +194,7 @@ describe("Alerts", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
-    document.cookie = "token=; Max-Age=0; path=/";
+    sessionStorage.removeItem("token");
   });
 
   it("shows saved evidence, daily gaps, and a scoped Activity link", async () => {

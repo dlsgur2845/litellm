@@ -38,7 +38,7 @@ beforeEach(() => {
     exp: Date.now() / 1000 + 3600,
   };
   const token = `${btoa(JSON.stringify({ alg: "none" }))}.${btoa(JSON.stringify(claims))}.test`;
-  document.cookie = `token=${token}; Path=/`;
+  sessionStorage.setItem("token", token);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -104,7 +104,7 @@ beforeEach(() => {
 afterEach(() => {
   testQueryClient.clear();
   vi.unstubAllGlobals();
-  document.cookie = "token=; Max-Age=0; Path=/";
+  sessionStorage.removeItem("token");
   localStorage.clear();
 });
 
