@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Builds ax/litellm:<branch> for linux/amd64 from Dockerfile.fork-overlay and writes it next to
-# the repository as a gzip archive split into 950 MB parts.
+# Builds ax/litellm:<branch> for linux/amd64 from Dockerfile.fork-overlay and writes two forms of
+# it next to the repository:
+#
+#   ax-litellm-<version>-linux-amd64        gzip-compressed `docker save` (no extension)
+#   ax-litellm-<version>.zx01 ... .zipx     the same file as a stored zip split into 900 MB volumes
 #
 #   litellm/deploy/docker/build_fork_overlay.sh
 #
-# Restore on the server with:  cat ax-litellm-<version>-linux-amd64.tar.gz.part-* | docker load
+# On the server, extract the volumes with any zip tool that reads split archives, then
+#   docker load -i ax-litellm-<version>-linux-amd64
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -16,7 +20,10 @@ revision=$(git rev-parse --short HEAD)
 image="ax/litellm:${version}"
 platform=${PLATFORM:-linux/amd64}
 out_dir=${OUT_DIR:-$(dirname "$repo_root")}
-archive="${out_dir}/ax-litellm-${version}-${platform//\//-}.tar.gz"
+image_file="ax-litellm-${version}-${platform//\//-}"
+volumes="ax-litellm-${version}"
+# 900 MB (decimal) in KiB, the volume size the transfer path accepts.
+volume_size=878906k
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "build_fork_overlay: commit or stash your changes first, the image is stamped with ${revision}" >&2
@@ -57,9 +64,17 @@ docker buildx build --platform "$platform" --load \
     --build-arg FORK_VERSION="$version" --build-arg FORK_REVISION="$revision" \
     -t "$image" "$context"
 
-rm -f "${archive}".part-*
-docker save "$image" | gzip | split -b 950m - "${archive}.part-"
+cd "$out_dir"
+docker save "$image" | gzip > "$image_file"
+find . -maxdepth 1 \( -name "${volumes}.zip" -o -name "${volumes}.zipx" \
+    -o -name "${volumes}.z[0-9][0-9]" -o -name "${volumes}.zx[0-9][0-9]" \) -delete
+# zip only splits an archive named .zip; the volumes are renamed to the zipx names afterwards.
+zip -0 -s "$volume_size" "${volumes}.zip" "$image_file"
+for volume in "${volumes}".z[0-9][0-9]; do
+    [ -e "$volume" ] || continue
+    mv "$volume" "${volumes}.zx${volume##*.z}"
+done
+mv "${volumes}.zip" "${volumes}.zipx"
 echo "build_fork_overlay: ${image} (${platform}, revision ${revision})"
-ls -l "${archive}".part-*
-cat "${archive}".part-* | shasum -a 256 | sed "s|-|$(basename "$archive") (joined)|"
-shasum -a 256 "${archive}".part-*
+ls -l "$image_file" "${volumes}".zx[0-9][0-9] "${volumes}.zipx" 2>/dev/null || ls -l "$image_file" "${volumes}.zipx"
+shasum -a 256 "$image_file" "${volumes}".z*

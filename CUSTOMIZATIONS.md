@@ -172,24 +172,27 @@ docker build -f litellm/deploy/docker/Dockerfile -t ax/litellm:1.112.1-fix1 .
 위 Dockerfile을 빌드할 메모리가 없을 때는 `litellm/deploy/docker/build_fork_overlay.sh`를 쓴다. 같은 업스트림 버전의 공식 이미지(`ghcr.io/berriai/litellm:v1.112.1`, 다이제스트 고정)에 포크가 바꾼 Python 파일, 호스트에서 빌드한 대시보드, 실행 계정 변경만 덮어쓴다(`Dockerfile.fork-overlay`). 포크가 Rust 코드나 의존성(`uv.lock`, `pyproject.toml`)을 바꾸면 내용이 달라지므로 스크립트가 거부한다. 업스트림 버전을 올리면 `UPSTREAM_TAG`와 `Dockerfile.fork-overlay`의 `UPSTREAM_IMAGE`를 함께 바꾼다.
 
 ```bash
-litellm/deploy/docker/build_fork_overlay.sh     # 저장소 상위 디렉터리에 950MB 단위 분할 파일 생성
+litellm/deploy/docker/build_fork_overlay.sh     # 저장소 상위 디렉터리에 이미지 파일과 900MB 분할 zipx 생성
 ```
 
 | 항목 | 값 |
 |---|---|
 | 이미지 | `ax/litellm:1.112.1-fix1`, `linux/amd64` |
 | 빌드 기준 커밋 | `2a90b302ec` — 로드 후 `docker run --rm --entrypoint sh ax/litellm:1.112.1-fix1 -c 'echo $LITELLM_FORK_REVISION'`로 확인 |
-| 파일 | `ax-litellm-1.112.1-fix1-linux-amd64.tar.gz.part-aa`, `.part-ab` (gzip으로 압축한 `docker save`를 950MB 단위로 나눈 것) |
-| 합친 파일 sha256 | `6b8ddaa50991030f1ca7939d22f033895dbf54c2664a980cf8456cbb06126b7f` |
-| `part-aa` sha256 | `b0780157c265c5bfa3c55889a4a2ae55687883060f0fd65ede0e570b48dcf03e` |
-| `part-ab` sha256 | `aab2e430f3564d44230697906cdb7d0471e1150cda78cd5dd5b9ab9d5d1ff228` |
+| 이미지 파일 | `ax-litellm-1.112.1-fix1-linux-amd64` (확장자 없음. 내용은 gzip으로 압축한 `docker save` 결과) |
+| 이미지 파일 sha256 | `6b8ddaa50991030f1ca7939d22f033895dbf54c2664a980cf8456cbb06126b7f` |
+| 분할 파일 | `ax-litellm-1.112.1-fix1.zx01` (899,999,744바이트), `ax-litellm-1.112.1-fix1.zipx` — 이미지 파일을 무압축 zip으로 담아 900MB 단위로 나눈 것 |
+| `.zx01` sha256 | `18e23913b3ede2da592d969cf7876781d6d02f67f29c3f05a4eb05759d890740` |
+| `.zipx` sha256 | `a69c454b482180e81445e145dab54b64b69103d5489a4fb89f04f1db6b3e351b` |
 
-서버에서 올리기:
+서버에서 올리기: 분할 파일 두 개를 같은 디렉터리에 두고 압축을 풀면 이미지 파일이 나온다.
 
 ```bash
-cat ax-litellm-1.112.1-fix1-linux-amd64.tar.gz.part-* | sha256sum     # 위의 합친 파일 값과 비교
-cat ax-litellm-1.112.1-fix1-linux-amd64.tar.gz.part-* | docker load
+sha256sum ax-litellm-1.112.1-fix1-linux-amd64     # 위의 이미지 파일 값과 비교
+docker load -i ax-litellm-1.112.1-fix1-linux-amd64
 ```
+
+분할 파일은 macOS의 `zip -0 -s 878906k`로 만든 뒤 `.z01`/`.zip`을 `.zx01`/`.zipx`로 이름만 바꾼 것이다. 분할 파일을 다시 합쳐 풀었을 때 이미지 파일의 sha256이 같은 것을 확인했다.
 
 이 이미지를 amd64 에뮬레이션으로 PostgreSQL과 함께 띄워 확인했다(compose와 같은 `read_only`, `cap_drop: ALL`): x86_64에서 `appusr`(1000)로 기동, 쿠키 없는 로그인, `/session/refresh` 200, 두 번째 로그인 뒤 첫 세션 401, 대시보드 응답과 갱신 코드 포함, `unblock_user` 실행, KST 파일 로그.
 
