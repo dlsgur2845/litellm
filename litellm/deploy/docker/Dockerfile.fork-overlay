@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1.7
+
+# The fork's image without compiling anything: the official release image for the same upstream
+# version, with the fork's changed Python files, its dashboard build and its runtime account laid
+# over it. The fork changes no Rust code and no dependency, so the result matches a full build of
+# Dockerfile, which needs far more memory than a laptop's Docker VM has.
+#
+# Build with build_fork_overlay.sh, which prepares the context this file expects:
+#   overlay/   the fork's changed files under litellm/, at their paths in the package
+#   ui/        the dashboard's static export (npm run build)
+
+ARG UPSTREAM_IMAGE=ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
+
+FROM $UPSTREAM_IMAGE
+ARG FORK_VERSION
+ARG FORK_REVISION
+LABEL org.opencontainers.image.version=${FORK_VERSION} \
+      org.opencontainers.image.revision=${FORK_REVISION}
+ENV LITELLM_FORK_VERSION=${FORK_VERSION} \
+    LITELLM_FORK_REVISION=${FORK_REVISION}
+
+USER root
+
+COPY overlay/litellm/ /tmp/fork-overlay/litellm/
+COPY ui/ /tmp/fork-ui/
+
+# Same account and log directory as the runtime stage of Dockerfile. /tmp/nginx* is left behind
+# by the upstream image's own `nginx -t`, owned by its runtime user.
+RUN SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" && \
+    cp -r /tmp/fork-overlay/litellm/. "$SITE_PACKAGES/litellm/" && \
+    rm -rf /var/lib/litellm/ui "$SITE_PACKAGES/litellm/proxy/_experimental/out" && \
+    mkdir -p /var/lib/litellm/ui "$SITE_PACKAGES/litellm/proxy/_experimental/out" && \
+    cp -r /tmp/fork-ui/. /var/lib/litellm/ui/ && \
+    cp -r /tmp/fork-ui/. "$SITE_PACKAGES/litellm/proxy/_experimental/out/" && \
+    touch /var/lib/litellm/ui/.litellm_ui_ready && \
+    rm -rf /tmp/fork-overlay /tmp/fork-ui /tmp/nginx* && \
+    addgroup -g 1000 appgrp && adduser -u 1000 -G appgrp -D appusr && \
+    mkdir -p /app/.cache /var/run/litellm /var/log/litellm && \
+    chown -R appusr:0 /app /var/lib/litellm /var/run/litellm /var/log/litellm && \
+    chmod -R g=u,g+w /app/.cache /var/lib/litellm /var/run/litellm /var/log/litellm && \
+    python -c "import litellm.proxy.auth.login_lockout, litellm.proxy.auth.unblock_user, litellm.proxy.proxy_server"
+
+USER appusr:appgrp
+
+RUN nginx -t
