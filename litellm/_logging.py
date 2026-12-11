@@ -1,14 +1,16 @@
 import ast
 import contextvars
 import functools
+import gzip
 import inspect
 import itertools
 import json
 import logging
 import os
 import re
+import shutil
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from logging import Formatter
 from logging.handlers import TimedRotatingFileHandler
@@ -1054,6 +1056,8 @@ _KST: Final = timezone(timedelta(hours=9), "KST")
 DEFAULT_LOG_FILE_ROTATION_DAYS: Final = 1
 DEFAULT_LOG_FILE_RETENTION_DAYS: Final = 14
 _LOG_FILE_DATE_FORMAT: Final = "%Y-%m-%d %H:%M:%S"
+_ROTATED_LOG_SUFFIX: Final = ".gz"
+_ROTATED_LOG_GZIP_LEVEL: Final = 6
 
 
 def _zone(name: str) -> tzinfo | None:
@@ -1089,13 +1093,41 @@ class ZonedPlainFormatter(CorrelationPlainFormatter):
         return datetime.fromtimestamp(record.created, tz=self._tz).strftime(datefmt or _LOG_FILE_DATE_FORMAT)
 
 
-def build_log_file_handler(environ: Mapping[str, str], *, level: int, as_json: bool) -> logging.Handler | None:
+def gzip_file(source: Path, dest: Path) -> None:
+    with source.open("rb") as plain, gzip.open(dest, "wb", compresslevel=_ROTATED_LOG_GZIP_LEVEL) as packed:
+        shutil.copyfileobj(plain, packed)
+
+
+def _compressing_rotator(compress: Callable[[Path, Path], None]) -> Callable[[str, str], None]:
+    """Renames the log before compressing it, so a failed compression still leaves the day rolled over."""
+
+    def rotate(source: str, dest: str) -> None:
+        rotated: Final = Path(dest.removesuffix(_ROTATED_LOG_SUFFIX))
+        os.rename(source, rotated)
+        try:
+            compress(rotated, Path(dest))
+        except OSError as e:
+            Path(dest).unlink(missing_ok=True)
+            sys.stderr.write(f"Keeping rotated log {rotated} uncompressed, compressing it failed: {e}\n")
+            return
+        rotated.unlink()
+
+    return rotate
+
+
+def build_log_file_handler(
+    environ: Mapping[str, str],
+    *,
+    level: int,
+    as_json: bool,
+    compress: Callable[[Path, Path], None] = gzip_file,
+) -> logging.Handler | None:
     """The handler that also writes every log line to ``LITELLM_LOG_FILE``, or None when it is unset.
 
-    The file rolls over at midnight every ``LITELLM_LOG_ROTATION_DAYS`` (default 1) and keeps
-    ``LITELLM_LOG_RETENTION_DAYS`` (default 14) old files. Timestamps are written in
-    ``LITELLM_LOG_TIMEZONE`` (default Asia/Seoul, also used when the name is unknown). Each worker
-    process opens the file itself, so run one worker per log file.
+    The file rolls over at midnight every ``LITELLM_LOG_ROTATION_DAYS`` (default 1), each rolled
+    file is gzipped, and ``LITELLM_LOG_RETENTION_DAYS`` (default 14) of them are kept. Timestamps are
+    written in ``LITELLM_LOG_TIMEZONE`` (default Asia/Seoul, also used when the name is unknown).
+    Each worker process opens the file itself, so run one worker per log file.
     """
     log_file: Final = environ.get("LITELLM_LOG_FILE")
     if not log_file:
@@ -1109,6 +1141,8 @@ def build_log_file_handler(environ: Mapping[str, str], *, level: int, as_json: b
         encoding="utf-8",
         atTime=time(0, 0, 0),
     )
+    file_handler.namer = lambda name: f"{name}{_ROTATED_LOG_SUFFIX}"
+    file_handler.rotator = _compressing_rotator(compress)
     tz: Final = _log_file_timezone(environ.get("LITELLM_LOG_TIMEZONE", DEFAULT_LOG_FILE_TIMEZONE))
     file_handler.setLevel(level)
     file_handler.setFormatter(ZonedJsonFormatter(tz) if as_json else ZonedPlainFormatter(tz))
@@ -1117,19 +1151,20 @@ def build_log_file_handler(environ: Mapping[str, str], *, level: int, as_json: b
     return file_handler
 
 
-def _attach_log_file_handler() -> None:
+def attach_log_file_handler(environ: Mapping[str, str]) -> logging.Handler | None:
+    """Attaches the file handler to the root logger alone: the LiteLLM loggers propagate to it, so
+    a second copy on them would write every line twice."""
     try:
-        file_handler: Final = build_log_file_handler(os.environ, level=numeric_level, as_json=json_logs)
+        file_handler: Final = build_log_file_handler(environ, level=numeric_level, as_json=json_logs)
     except (OSError, ValueError) as e:
         logging.warning("File logging is off, LITELLM_LOG_FILE could not be set up: %s", e)
-        return
-    if file_handler is None:
-        return
-    for file_logged in (verbose_logger, verbose_router_logger, verbose_proxy_logger, logging.getLogger()):
-        file_logged.addHandler(file_handler)
+        return None
+    if file_handler is not None:
+        logging.getLogger().addHandler(file_handler)
+    return file_handler
 
 
-_attach_log_file_handler()
+attach_log_file_handler(os.environ)
 
 
 def print_startup_message(message: str) -> None:

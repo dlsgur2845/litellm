@@ -2,6 +2,8 @@ import ast
 import asyncio
 import base64
 import dataclasses
+import errno
+import gzip
 import json
 import logging
 import logging.handlers
@@ -36,6 +38,7 @@ from litellm._logging import (
     _parse_env_flag,
     _plain_log_format,
     _stdout_truncation_marker,
+    attach_log_file_handler,
     build_log_file_handler,
     format_base64_size,
     print_startup_message,
@@ -2314,3 +2317,86 @@ def test_a_rotation_setting_that_is_not_a_number_is_reported_instead_of_guessed(
             level=logging.INFO,
             as_json=False,
         )
+
+
+def _file_log_line(message: str) -> str:
+    return f"2026-01-01 09:00:00 - LiteLLM Proxy:INFO: proxy_server.py:42 - {message}\n"
+
+
+def _log_one_line_per_day(handler: logging.Handler, messages: tuple[str, ...]) -> None:
+    """Logs each message as its own day: the handler is told midnight has passed before every message but the first."""
+    assert isinstance(handler, logging.handlers.TimedRotatingFileHandler)
+    for day, message in enumerate(messages):
+        if day > 0:
+            handler.rolloverAt = int(_NEW_YEAR_UTC) + day * 24 * 60 * 60
+        handler.handle(_file_log_record(message))
+    handler.close()
+
+
+def test_a_rolled_over_log_file_is_gzipped_and_the_live_file_starts_over(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler({"LITELLM_LOG_FILE": str(log_file)}, level=logging.INFO, as_json=False)
+    assert handler is not None
+
+    _log_one_line_per_day(handler, ("written yesterday", "written today"))
+
+    rolled: Final = [path for path in tmp_path.iterdir() if path != log_file]
+    assert [path.suffix for path in rolled] == [".gz"], f"expected one gzipped file, found {rolled}"
+    assert gzip.decompress(rolled[0].read_bytes()).decode("utf-8") == _file_log_line("written yesterday")
+    assert log_file.read_text(encoding="utf-8") == _file_log_line("written today")
+
+
+def test_only_the_newest_gzipped_log_files_are_kept(tmp_path: Path) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler(
+        {"LITELLM_LOG_FILE": str(log_file), "LITELLM_LOG_RETENTION_DAYS": "2"}, level=logging.INFO, as_json=False
+    )
+    assert handler is not None
+
+    _log_one_line_per_day(handler, ("day one", "day two", "day three", "day four"))
+
+    rolled: Final = sorted(path for path in tmp_path.iterdir() if path != log_file)
+    assert [gzip.decompress(path.read_bytes()).decode("utf-8") for path in rolled] == [
+        _file_log_line("day two"),
+        _file_log_line("day three"),
+    ], f"kept {rolled}"
+
+
+def _runs_out_of_space_halfway(source: Path, dest: Path) -> None:
+    dest.write_bytes(b"\x1f\x8b")
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_log_file_that_cannot_be_compressed_still_rolls_over_and_is_kept_as_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = build_log_file_handler(
+        {"LITELLM_LOG_FILE": str(log_file)}, level=logging.INFO, as_json=False, compress=_runs_out_of_space_halfway
+    )
+    assert handler is not None
+
+    _log_one_line_per_day(handler, ("written yesterday", "written today"))
+
+    rolled: Final = [path for path in tmp_path.iterdir() if path != log_file]
+    assert [path.read_text(encoding="utf-8") for path in rolled] == [_file_log_line("written yesterday")], (
+        f"expected yesterday's log alone and uncompressed, found {rolled}"
+    )
+    assert log_file.read_text(encoding="utf-8") == _file_log_line("written today")
+    assert f"Keeping rotated log {rolled[0]} uncompressed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("logger_name", ["LiteLLM", "LiteLLM Router", "LiteLLM Proxy", "some.third.party"])
+def test_a_log_line_reaches_the_attached_log_file_exactly_once(tmp_path: Path, logger_name: str) -> None:
+    log_file: Final = tmp_path / "litellm.log"
+    handler: Final = attach_log_file_handler({"LITELLM_LOG_FILE": str(log_file)})
+    assert handler is not None
+    try:
+        logging.getLogger(logger_name).error("written through the real loggers")
+    finally:
+        for logger in ALL_LOGGERS:
+            logger.removeHandler(handler)
+        handler.close()
+
+    written: Final = log_file.read_text(encoding="utf-8")
+    assert written.count("written through the real loggers") == 1, written

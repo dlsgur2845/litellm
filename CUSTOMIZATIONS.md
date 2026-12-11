@@ -129,19 +129,24 @@ general_settings:
 
 ## 3. 파일 로깅
 
-`litellm/_logging.py::build_log_file_handler`. `LITELLM_LOG_FILE`을 설정하면 자정 기준으로 회전하는 파일 핸들러가 붙는다.
+`litellm/_logging.py::build_log_file_handler`. `LITELLM_LOG_FILE`을 설정하면 자정마다 회전하는 파일 핸들러가 붙고, 회전된 파일은 gzip으로 압축된다(`litellm.log.2026-12-10.gz`).
 
 | 변수 | 기본값 | 내용 |
 |---|---|---|
 | `LITELLM_LOG_FILE` | 없음 | 로그 파일 경로. 상위 디렉터리는 자동 생성 |
 | `LITELLM_LOG_ROTATION_DAYS` | 1 | 회전 주기(일) |
-| `LITELLM_LOG_RETENTION_DAYS` | 14 | 보관할 파일 수 |
+| `LITELLM_LOG_RETENTION_DAYS` | 14 | 보관할 압축 파일 수. 넘치면 오래된 것부터 지운다 |
 | `LITELLM_LOG_TIMEZONE` | `Asia/Seoul` | 타임스탬프 시간대. 모르는 이름이면 Asia/Seoul |
 
 - `JSON_LOGS=true`면 파일도 JSON이다.
 - 파일에는 색상 코드가 없고 시크릿 마스킹이 적용된다.
 - 회전 시점은 컨테이너 로컬 자정이다(`TZ`). `LITELLM_LOG_TIMEZONE`은 표기에만 쓰인다.
-- 워커마다 파일을 따로 연다. 워커가 여럿이면 회전이 겹칠 수 있다.
+- 회전은 자정이 지난 뒤 첫 로그가 찍힐 때 일어난다. 재시작해도 건너뛰지 않는다(파일 수정 시각으로 판단).
+- 압축은 그 로그를 찍던 요청 안에서 동기로 돈다. 하루치가 수백 MB면 자정 직후 요청 하나가 몇 초 늦어진다.
+- 압축에 실패하면(디스크 부족 등) 그날 파일은 `litellm.log.2026-12-10`처럼 압축 없이 남고 stderr에 한 줄이 찍힌다. 이렇게 남은 파일과 이전 버전이 만든 비압축 파일은 보관 개수에 포함되지 않아 자동으로 지워지지 않는다.
+- 파일 핸들러는 루트 로거에만 붙는다. 1.80.11-fix1처럼 LiteLLM 로거에도 같이 붙였던 이 브랜치의 초기 커밋은 모든 줄을 파일에 두 번씩 썼다.
+- 워커마다 파일을 따로 연다. 워커가 여럿이면 먼저 회전한 워커만 새 파일에 쓰고 나머지 워커의 로그는 재시작 전까지 사라지므로(표준 라이브러리 코드로 판단, 실측하지 않음), 파일 로그를 쓸 때는 워커를 하나만 둔다.
+- JSON 로그는 환경 변수 `JSON_LOGS=true`로 켠다. config.yaml의 `litellm_settings.json_logs`로 켜면 업스트림이 로거의 핸들러를 모두 갈아 끼우면서 파일 핸들러도 떨어진다.
 
 ---
 
@@ -244,6 +249,7 @@ docker load -i ax-litellm-1.112.1-fix1-linux-amd64
 | 계정 잠금 | 3회 실패 → 남은 횟수 안내 → 잠금 → 맞는 비밀번호 403 → `unblock_user`로 해제 → 로그인. metadata는 JSON 객체로 저장되고 기존 키가 보존됨 |
 | HTML 폼 `/login` | `/ui/login?code=...`로 303, 코드 교환 200, 재사용 401, 쿠키 없음 |
 | 파일 로그 | `/var/log/litellm/litellm.log`에 KST 타임스탬프, 마스터 키 문자열 없음 |
+| 파일 로그 회전 (2026-12-11) | 이틀 전 날짜의 로그 파일을 둔 채 기동하면 첫 로그에서 `litellm.log.2026-12-09.gz`로 넘어가고 압축을 풀면 원래 내용 그대로. 새 파일에는 줄이 한 번씩만 찍힘. 일반·`JSON_LOGS=true` 둘 다 |
 | 브라우저: 저장 위치 | 로그인 후 sessionStorage에 토큰, `document.cookie`에 토큰 없음 |
 | 브라우저: 자동 갱신 | 절반 전에는 클릭·키 입력에도 호출 없음. 절반 뒤 `mousemove`만으로는 호출 없음. 스크롤 한 번에 `/session/refresh` 1회, 카운트다운 01:23 → 02:58 |
 | 브라우저: 갱신 시 화면 | 문서 재로드 없음, 표의 DOM 노드 유지, 요청은 `/session/refresh` 1건. Aria 입력창과 입력 중인 글 유지 |
