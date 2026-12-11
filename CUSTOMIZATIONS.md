@@ -183,12 +183,12 @@ litellm/deploy/docker/build_fork_overlay.sh     # 저장소 상위 디렉터리�
 | 항목 | 값 |
 |---|---|
 | 이미지 | `ax/litellm:1.112.1-fix1`, `linux/amd64` |
-| 빌드 기준 커밋 | `2a90b302ec` — 로드 후 `docker run --rm --entrypoint sh ax/litellm:1.112.1-fix1 -c 'echo $LITELLM_FORK_REVISION'`로 확인 |
+| 빌드 기준 커밋 | `1f68e5a19d` — 로드 후 `docker run --rm --entrypoint sh ax/litellm:1.112.1-fix1 -c 'echo $LITELLM_FORK_REVISION'`로 확인 |
 | 이미지 파일 | `ax-litellm-1.112.1-fix1-linux-amd64` (확장자 없음. 내용은 gzip으로 압축한 `docker save` 결과) |
-| 이미지 파일 sha256 | `6b8ddaa50991030f1ca7939d22f033895dbf54c2664a980cf8456cbb06126b7f` |
+| 이미지 파일 sha256 | `a520e64e06e559c4f1cbe0a865ba917909b8b6ea3803f515203fc3eedb133d5f` |
 | 분할 파일 | `ax-litellm-1.112.1-fix1.zx01` (899,999,744바이트), `ax-litellm-1.112.1-fix1.zipx` — 이미지 파일을 무압축 zip으로 담아 900MB 단위로 나눈 것 |
-| `.zx01` sha256 | `18e23913b3ede2da592d969cf7876781d6d02f67f29c3f05a4eb05759d890740` |
-| `.zipx` sha256 | `a69c454b482180e81445e145dab54b64b69103d5489a4fb89f04f1db6b3e351b` |
+| `.zx01` sha256 | `a043b95bcc5b13d8eb18e73a5510fc7d0fa745e54a4d54eef097b113ad50ea76` |
+| `.zipx` sha256 | `b4022e6a97ab69070ca55f11e1c2551781ad241041a6b3b276602bc5a1f31a76` |
 
 서버에서 올리기: 분할 파일 두 개를 같은 디렉터리에 두고 압축을 풀면 이미지 파일이 나온다.
 
